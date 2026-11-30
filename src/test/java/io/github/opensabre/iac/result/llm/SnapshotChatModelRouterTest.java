@@ -1,7 +1,9 @@
 package io.github.opensabre.iac.result.llm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.prompt.Prompt;
@@ -48,7 +50,9 @@ class SnapshotChatModelRouterTest {
     void fallsBackInSnapshotOrderWhenPrimaryFails() throws Exception {
         ChatModel primary=mock(ChatModel.class),fallback=mock(ChatModel.class),defaultModel=mock(ChatModel.class);
         ChatResponse expected=mock(ChatResponse.class); when(primary.call(any(Prompt.class))).thenThrow(new IllegalStateException("primary down")); when(fallback.call(any(Prompt.class))).thenReturn(expected);
-        SnapshotChatModelRouter router=spy(new SnapshotChatModelRouter(new ObjectMapper(),mock(SecretReferenceResolver.class)));
+        when(expected.getResult()).thenReturn(mock(Generation.class));
+        var meters = new SimpleMeterRegistry();
+        SnapshotChatModelRouter router = spy(new SnapshotChatModelRouter(new ObjectMapper(), mock(SecretReferenceResolver.class), meters));
         doReturn(primary,fallback).when(router).create(any());
         var snapshot=new ObjectMapper().readTree("""
           {"configJson":{"schemaVersion":"3.0","assetSnapshots":{"primaryModel":{"id":"p"},"fallbackModels":[{"id":"f"}]}}}
@@ -56,6 +60,8 @@ class SnapshotChatModelRouterTest {
         assertThat(router.call(mock(Prompt.class),snapshot)).isSameAs(expected);
         verify(primary).call(any(Prompt.class));
         verify(fallback).call(any(Prompt.class));
+        assertThat(meters.get("iac.model.attempt").tags("route", "primary", "outcome", "error").timer().count()).isEqualTo(1);
+        assertThat(meters.get("iac.model.attempt").tags("route", "fallback", "outcome", "success").timer().count()).isEqualTo(1);
         verifyNoInteractions(defaultModel);
     }
 }

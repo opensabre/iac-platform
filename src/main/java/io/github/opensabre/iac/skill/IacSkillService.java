@@ -33,7 +33,10 @@ public class IacSkillService {
     @Transactional
     public IacSkill create(String name, String code, String description, String instructions,
                            String inputSchemaJson, String outputSchemaJson) {
-        validate(name, code, instructions, inputSchemaJson, outputSchemaJson);
+        validate(name, instructions, inputSchemaJson, outputSchemaJson);
+        if (blank(code) || !code.matches("[A-Z][A-Z0-9_]{1,63}")) {
+            throw IacException.invalidArgument("Skill 编码必须为大写字母、数字或下划线");
+        }
         if (findByCode(code) != null) throw IacException.invalidState("Skill 编码已存在: " + code);
         IacSkill skill = new IacSkill();
         apply(skill, name, code, description, instructions, inputSchemaJson, outputSchemaJson);
@@ -46,7 +49,7 @@ public class IacSkillService {
     public IacSkill update(String id, String name, String description, String instructions,
                            String inputSchemaJson, String outputSchemaJson) {
         IacSkill skill = require(id);
-        validate(name, skill.getCode(), instructions, inputSchemaJson, outputSchemaJson);
+        validate(name, instructions, inputSchemaJson, outputSchemaJson);
         apply(skill, name, skill.getCode(), description, instructions, inputSchemaJson, outputSchemaJson);
         skill.setVersionNo(skill.getVersionNo() + 1); mapper.updateById(skill); snapshot(skill);
         return skill;
@@ -94,9 +97,8 @@ public class IacSkillService {
         if (skill == null) throw IacException.notFound("Skill 不存在: " + id);
         return skill;
     }
-    private void validate(String name, String code, String instructions, String input, String output) {
-        if (blank(name) || blank(code) || blank(instructions)) throw IacException.invalidArgument("Skill 名称、编码和指令不能为空");
-        if (!code.matches("[A-Z][A-Z0-9_]{1,63}")) throw IacException.invalidArgument("Skill 编码必须为大写字母、数字或下划线");
+    private void validate(String name, String instructions, String input, String output) {
+        if (blank(name) || blank(instructions)) throw IacException.invalidArgument("Skill 名称和指令不能为空");
         if (instructions.length() > 16000) throw IacException.invalidArgument("Skill 指令不能超过 16000 字符");
         validateJson(input, "输入 Schema"); validateJson(output, "输出 Schema");
     }
@@ -107,7 +109,7 @@ public class IacSkillService {
         catch (Exception exception) { throw IacException.invalidArgument(label + " 不是有效 JSON", exception); }
     }
     private static void apply(IacSkill skill, String name, String code, String description, String instructions, String input, String output) {
-        skill.setName(name.trim()); skill.setCode(code.trim()); skill.setDescription(description);
+        skill.setName(name.trim()); skill.setCode(code); skill.setDescription(description);
         skill.setInstructions(instructions.trim()); skill.setInputSchemaJson(input); skill.setOutputSchemaJson(output);
     }
     private static boolean blank(String value) { return value == null || value.isBlank(); }

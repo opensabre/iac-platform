@@ -41,9 +41,9 @@ class ModelInvocationControllerTest {
                 {"configJson":{"schemaVersion":"3.0","assetSnapshots":{"primaryModel":{}}},
                  "taskOverrides":{"temperature":0,"timeoutSeconds":1}}
                 """),List.of(new ModelInvocationController.Turn("system","instructions"),
-                new ModelInvocationController.Turn("user","question")),false);
+                new ModelInvocationController.Turn("user","question")),null);
     }
-    @Test void preservesMessagesOverridesAndActualUsage() throws Exception {
+    @Test void preservesMessagesOverridesAndActualUsageWithToolsOmitted() throws Exception {
         var request = request();
         var response = new ChatResponse(List.of(new Generation(new AssistantMessage("answer"))),
                 ChatResponseMetadata.builder().model("provider-model").usage(new DefaultUsage(0,17)).build());
