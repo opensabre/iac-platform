@@ -1,5 +1,9 @@
 package io.github.opensabre.iac;
 
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.core.io.ClassPathResource;
+import io.github.opensabre.iac.skill.model.IacSkillVersion;
+import io.github.opensabre.iac.skill.IacSkillService;
 import com.alibaba.cloud.nacos.NacosConfigManager;
 import com.alibaba.nacos.api.config.ConfigService;
 import io.github.opensabre.governance.errorcatalog.ErrorCatalogProvider;
@@ -28,6 +32,8 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import io.github.opensabre.security.actuator.ActuatorMonitoringTokenIssuer;
 import io.github.opensabre.security.token.InternalTokenConstants;
+import io.github.opensabre.security.token.InternalTokenRequest;
+import io.github.opensabre.security.token.InternalTokenService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -39,6 +45,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Pattern;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -68,6 +76,8 @@ import static org.mockito.Mockito.when;
         "opensabre.security.internal-token.active-key-id=test-key",
         "opensabre.security.internal-token.active-key=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
         "opensabre.security.internal-token.allowed-issuers[0]=iac-platform",
+        "opensabre.security.internal-token.allowed-issuers[1]=iqc-platform",
+        "iac.consumer.allowed-services=iqc-platform",
         "jetcache.remote.default.type=mock",
         "jetcache.remote.longTime.type=mock",
         "jetcache.remote.shortTime.type=mock"
@@ -105,10 +115,12 @@ public class IacPlatformApplicationTest {
 
     @Test
     void exposesOpenApiDocumentForGatewayDiscoveryWithoutAuthentication() throws Exception {
-        HttpResponse<Void> response = HttpClient.newHttpClient().send(
+        HttpResponse<String> response = HttpClient.newHttpClient().send(
                 HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v3/api-docs")).GET().build(),
-                HttpResponse.BodyHandlers.discarding());
+                HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).contains("/api/iac/agent-assets/models/monitoring",
+                "/internal/iac/agents/{id}/versions/{versionNo}", "/internal/iac/model/invoke");
     }
 
     @Test
@@ -147,7 +159,8 @@ public class IacPlatformApplicationTest {
     @Test
     void rejectsAnonymousPublicAndConsumerApis() throws Exception {
         var client = HttpClient.newHttpClient();
-        for (var path : List.of("/api/iac/config/agents", "/api/iac/config/agent-sessions", "/internal/iac/agents/a")) {
+        for (var path : List.of("/api/iac/config/agents", "/api/iac/config/agent-sessions",
+                "/api/iac/agent-assets/models/monitoring", "/internal/iac/agents/a")) {
             var response = client.send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+path))
                     .GET().build(), HttpResponse.BodyHandlers.discarding());
             assertThat(response.statusCode()).as(path).isEqualTo(401);
@@ -223,6 +236,40 @@ public class IacPlatformApplicationTest {
     private static Jwt token(String scope) {
         return Jwt.withTokenValue("test").header("alg", "RS256").subject("reporting-app")
                 .audience(List.of("reporting-app")).claim("scope", List.of(scope)).claim("roles", List.of()).build();
+    }
+
+    @Test
+    void editsImportedSkillAndRestoresNullableFieldsFromHistory() throws Exception {
+        var jdbc = applicationContext.getBean(JdbcTemplate.class);
+        var skills = applicationContext.getBean(IacSkillService.class);
+        createBaselineTables(jdbc, "iac_skill", "iac_skill_version");
+
+        var initial = skills.create("Original", "SKILL_TEST", null, "Original instructions", null, null);
+        jdbc.update("UPDATE iac_skill SET code = ? WHERE id = ?", "legacy-skill", initial.getId());
+        jdbc.update("UPDATE iac_skill_version SET code = ? WHERE skill_id = ?", "legacy-skill", initial.getId());
+        var updated = skills.update(initial.getId(), "Edited", "Description", "Updated instructions",
+                "{\"type\":\"object\"}", "{\"type\":\"object\"}");
+        assertThat(updated.getCode()).isEqualTo("legacy-skill");
+        assertThat(updated.getVersionNo()).isEqualTo(2);
+        skills.rollback(initial.getId(), 1);
+        var stored = skills.list().stream().filter(skill -> skill.getId().equals(initial.getId())).findFirst().orElseThrow();
+        assertThat(stored.getName()).isEqualTo("Original");
+        assertThat(stored.getDescription()).isNull();
+        assertThat(stored.getInputSchemaJson()).isNull();
+        assertThat(stored.getOutputSchemaJson()).isNull();
+        assertThat(skills.versions(initial.getId())).extracting(IacSkillVersion::getVersionNo)
+                .containsExactly(3, 2, 1);
+    }
+
+    private void createBaselineTables(JdbcTemplate jdbc, String... tables) throws Exception {
+        var baseline = new ClassPathResource("db/migration/mysql/baseline/B1.0.0__baseline.sql")
+                .getContentAsString(StandardCharsets.UTF_8);
+        // Reuse the production table definitions, omitting only MySQL storage options.
+        for (String table : tables) {
+            var ddl = Pattern.compile("(?s)CREATE TABLE `" + table + "` .*?\n\\) ENGINE=").matcher(baseline);
+            assertThat(ddl.find()).as(table).isTrue();
+            jdbc.execute(ddl.group().replace(" ENGINE=", ""));
+        }
     }
 
     @TestConfiguration(proxyBeanMethods = false)

@@ -2,6 +2,10 @@ package io.github.opensabre.iac.result.llm;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import io.github.opensabre.iac.invocation.InvocationHistory;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.chat.model.ChatModel;
@@ -19,11 +23,21 @@ import java.util.List;
 /** Routes capability calls through the frozen primary and ordered fallback models. */
 @Component
 public class SnapshotChatModelRouter {
+    public static final String ATTEMPT_METRIC = "iac.model.attempt";
+
     private final ObjectMapper objectMapper;
     private final SecretReferenceResolver secrets;
-    public SnapshotChatModelRouter(ObjectMapper objectMapper, SecretReferenceResolver secrets) {
+    private final MeterRegistry meters;
+
+    SnapshotChatModelRouter(ObjectMapper objectMapper, SecretReferenceResolver secrets) {
+        this(objectMapper, secrets, new SimpleMeterRegistry());
+    }
+
+    @Autowired
+    public SnapshotChatModelRouter(ObjectMapper objectMapper, SecretReferenceResolver secrets, MeterRegistry meters) {
         this.objectMapper = objectMapper;
         this.secrets = secrets;
+        this.meters = meters;
     }
 
     /** Executes the frozen primary model and ordered fallbacks; no deployment default is substituted. */
@@ -51,13 +65,22 @@ public class SnapshotChatModelRouter {
         List<JsonNode> candidates=new ArrayList<>(); candidates.add(config.path("assetSnapshots").path("primaryModel"));
         config.path("assetSnapshots").path("fallbackModels").forEach(candidates::add);
         RuntimeException last=null;
-        for (JsonNode candidate : candidates) {
+        for (int index = 0; index < candidates.size(); index++) {
+            JsonNode candidate = candidates.get(index);
+            var sample = Timer.start(meters);
+            String route = index == 0 ? "primary" : "fallback";
+            String outcome = "error";
             try {
-                if (execution == null) return create(taskModel(candidate, agentSnapshot)).call(executablePrompt);
-                return execution.step("MODEL", candidate.path("modelName").asText(),
-                        () -> create(taskModel(candidate, agentSnapshot)).call(executablePrompt));
+                ChatResponse response = execution == null
+                        ? create(taskModel(candidate, agentSnapshot)).call(executablePrompt)
+                        : execution.step("MODEL", candidate.path("modelName").asText(),
+                                () -> create(taskModel(candidate, agentSnapshot)).call(executablePrompt));
+                outcome = response != null && response.getResult() != null ? "success" : "empty";
+                return response;
             } catch (RuntimeException exception) {
                 last = exception;
+            } finally {
+                sample.stop(meters.timer(ATTEMPT_METRIC, "route", route, "outcome", outcome));
             }
         }
         throw last==null?new IllegalStateException("Agent 没有可用模型快照"):last;

@@ -8,6 +8,8 @@ import org.springframework.ai.tool.ToolCallback;
 import io.github.opensabre.iac.result.llm.SnapshotChatModelRouter;
 import io.github.opensabre.iac.result.llm.ModelFailure;
 import io.github.opensabre.iac.result.llm.SnapshotMcpToolProvider;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.chat.messages.*;
 import org.springframework.ai.chat.metadata.EmptyUsage;
@@ -19,6 +21,7 @@ import java.util.List;
 
 /** Executes trusted, frozen capability snapshots; business prompts and result interpretation stay with callers. */
 @RestController
+@Tag(name = "第三方智能体接入")
 @RequestMapping("/internal/iac/model")
 @RequiredArgsConstructor
 public class ModelInvocationController {
@@ -32,6 +35,7 @@ public class ModelInvocationController {
 
     /** Executes the caller's frozen capability and records its outcome under a generated request ID. */
     @PostMapping("/invoke")
+    @Operation(summary = "使用冻结快照调用模型")
     public Reply invoke(@RequestBody Request request) {
         String caller = access.requireConsumer();
         if (request == null || request.snapshot() == null || request.snapshot().toString().length() > 250_000
@@ -70,7 +74,7 @@ public class ModelInvocationController {
                 null, request.businessReference(), scope.owner(), scope.groupId());
         ChatResponse response;
         try {
-            if (request.toolsEnabled()) {
+            if (Boolean.TRUE.equals(request.toolsEnabled())) {
                 try (var session = execution.step("MCP", "连接与发现", () -> tools.open(snapshot))) {
                     response = models.call(prompt, snapshot, session.callbacks(), execution);
                 }
@@ -98,8 +102,8 @@ public class ModelInvocationController {
     }
 
     public record Turn(String role, String content) { }
-    public record Request(JsonNode snapshot, List<Turn> messages, boolean toolsEnabled, String businessReference) {
-        public Request(JsonNode snapshot, List<Turn> messages, boolean toolsEnabled) {
+    public record Request(JsonNode snapshot, List<Turn> messages, Boolean toolsEnabled, String businessReference) {
+        public Request(JsonNode snapshot, List<Turn> messages, Boolean toolsEnabled) {
             this(snapshot, messages, toolsEnabled, null);
         }
     }

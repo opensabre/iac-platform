@@ -11,6 +11,7 @@
 | Nacos/内部令牌 | IAC 为合法目标与签发方；IQC→IAC、IAC→组织/治理复用签名 RPC，IAC 消费 allowlist 为 `iqc-platform` | 错误受众/来源拒绝；IAC 会话全量查看 scope 使用 `iac:session:all`，只映射原来确有相应范围的调用方；恢复原允许列表 |
 | 网关管理控制面 | `/api/iac/**` → `lb://iac-platform`，保留授权、审计等既有过滤器；内部接口不对浏览器开放 | 有角色可访问、无角色拒绝；撤回新路由 |
 | 组织资源授权 | 激活新 `iac:*` 资源，按 `permission-mapping.json` 逐项复用旧资源的角色，不扩大角色范围 | 按角色验证创建/审批/查询/会话范围；撤回新增授权 |
+| Prometheus 抓取 | 在现有 `opensabre-applications` 任务加入 `iac-platform:18090`，标记 `application=iac-platform`，复用 `/actuator/prometheus` 与现有 `actuator.read` OAuth 客户端 | 确认 DNS 与网络可达，配置校验后重载，核对目标为 UP；回退移除该目标并重载 |
 | 治理配置 | 注册 `iac_*` 字典与 IAC 错误目录，激活应用中声明的 `iac-*` 限流场景 | 查询注册状态并重复调用测试，不能只验证首次成功 |
 | 现有菜单 | 继续使用当前 IQC 管理端和既有智能体/会话页面；菜单描述中的 `iqc:*` UI 操作权限保持既有语义，新后端资源授权按映射单独绑定 | 页面路由、菜单角色与前端项目均保持原结构 |
 
@@ -19,6 +20,15 @@ IAC 的 `DATASOURCE_*` 必须指向新库账号；`JASYPT_ENCRYPTOR_PASSWORD` �
 `IAC_CONSUMER_ALLOWED_SERVICES` 默认为 `iqc-platform`。内部调用依赖框架已验证的令牌来源，而不是可伪造的请求头。外部 JWT 和共享服务注册令牌仍沿用现有方式配置。
 
 IQC 的 Feign 客户端 `iqcIacConsumer` 需要为完整模型调用链设置足够的读取超时；默认值 600000ms，可通过 `IAC_RPC_READ_TIMEOUT_MILLIS` 调整。单个模型的超时/重试和多级备用链总耗时仍需与此预算匹配。框架的其他 RPC 客户端不受此配置影响。
+
+## 本次功能上线验收
+
+部署本次 IAC 和 IQC 管理端构建，按 `permission-mapping.json` 启用模型统计资源 `iac:model:monitoring`，复用 `iqc:model:view` 对应角色。已获授权的智能体菜单自动显示会话查询和第三方接入入口。
+
+1. 用有编辑权限的账号保存已有 Skill，确认版本号增加且历史内容仍可查看。用只读账号确认保存操作被拒绝。
+2. 从允许名单内的服务获取指定智能体版本，再使用受众为 `iac-platform` 的内部令牌调用模型。确认回复内容和模型信息，检查名单外服务返回 `IAC-1005`。
+3. 启动一次受控的模型测试调用，刷新管理端统计并核对主备路由计数。检查 Prometheus 的 `up{application="iac-platform"}` 为 1，且 `iac_model_attempt_seconds_count{application="iac-platform"}` 出现本次调用序列。
+4. 用会话发起人查询并打开消息，用不同组的普通账号确认无法读取消息。刷新和翻页时核对查询条件。
 
 ## 数据迁移
 
