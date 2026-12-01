@@ -1,5 +1,7 @@
 package io.github.opensabre.iac.agent;
 
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.opensabre.iac.governance.IacException;
 import io.github.opensabre.iac.invocation.InvocationHistory;
@@ -18,10 +20,12 @@ public class AgentChatTestService {
     private final AgentAssetReferenceValidator assets;
     private final SnapshotChatModelRouter models;
     private final SnapshotMcpToolProvider tools;
+    private final IacRuntimeMetrics metrics;
     private final io.github.opensabre.iac.agent.dao.AgentVersionMapper versions;
     public AgentChatTestService(ObjectMapper json, AgentAssetReferenceValidator assets,
-                                SnapshotChatModelRouter models, SnapshotMcpToolProvider tools, io.github.opensabre.iac.agent.dao.AgentVersionMapper versions) {
-        this.json=json; this.assets=assets; this.models=models; this.tools=tools; this.versions=versions;
+                                SnapshotChatModelRouter models, SnapshotMcpToolProvider tools, io.github.opensabre.iac.agent.dao.AgentVersionMapper versions,
+                                IacRuntimeMetrics metrics) {
+        this.json=json; this.assets=assets; this.models=models; this.tools=tools; this.versions=versions; this.metrics=metrics;
     }
     public Result chat(Request request) {
         return chat(request, null);
@@ -57,11 +61,11 @@ public class AgentChatTestService {
             config.validated();
             config=config.withSnapshots(assets.snapshot(config));
         }
-        return execute(config, request.messages(), execution);
+        return execute(config, request.messages(), execution, request.agentId(), request.versionNo(), Source.DEBUG);
     }
 
     /** Executes only the frozen assets of a verified published version. */
-    Result published(String configJson, String input, InvocationHistory.Execution execution) {
+    Result published(String configJson, String input, InvocationHistory.Execution execution, String agentId, int versionNo) {
         AgentConfiguration config;
         try {
             config = json.readValue(configJson, AgentConfiguration.class);
@@ -72,10 +76,11 @@ public class AgentChatTestService {
         if (!AgentConfiguration.CAPABILITY_SCHEMA.equals(config.schemaVersion()) || config.assetSnapshots() == null
                 || config.assetSnapshots().primaryModel() == null)
             throw IacException.invalidState("已发布版本缺少冻结模型配置");
-        return execute(config, List.of(new Turn("user", input)), execution);
+        return execute(config, List.of(new Turn("user", input)), execution, agentId, versionNo, Source.BUSINESS);
     }
 
-    private Result execute(AgentConfiguration config, List<Turn> turns, InvocationHistory.Execution execution) {
+    private Result execute(AgentConfiguration config, List<Turn> turns, InvocationHistory.Execution execution,
+                           String agentId, Integer version, Source source) {
         StringBuilder system=new StringBuilder(config.systemPrompt());
         (config.assetSnapshots().skills() == null ? List.<AgentConfiguration.SkillSnapshot>of() : config.assetSnapshots().skills()).forEach(skill -> system.append("\n\nSkill: ").append(skill.name())
                 .append("\n").append(skill.instructions()).append("\n输入约定: ").append(skill.inputSchemaJson())
@@ -94,25 +99,32 @@ public class AgentChatTestService {
         if (!"user".equals(turns.getLast().role())) throw IacException.invalidArgument("最后一条消息必须来自用户");
         var snapshot=json.createObjectNode().set("configJson", json.valueToTree(config));
         long start=System.nanoTime();
+        var run = metrics.startAgentRun(agentId, version, source);
+        boolean success = false;
         String phase="MCP 连接或工具发现";
-        try (var session = execution == null ? tools.open(snapshot)
-                : execution.step("MCP", "连接与发现", () -> tools.open(snapshot))) {
-            phase="模型调用";
-            List<String> calledTools=new ArrayList<>();
-            var callbacks=java.util.Arrays.stream(session.callbacks()).map(callback -> new org.springframework.ai.tool.ToolCallback() {
-                public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() { return callback.getToolDefinition(); }
-                public String call(String arguments) { calledTools.add(callback.getToolDefinition().name()); try { return callback.call(arguments); } catch (RuntimeException error) { throw IacException.invalidState("MCP 工具调用失败，请检查工具服务与授权配置"); } }
-            }).toArray(org.springframework.ai.tool.ToolCallback[]::new);
-            var prompt = new Prompt(messages);
-            var response = execution == null ? models.call(prompt, snapshot, callbacks)
-                    : models.call(prompt, snapshot, callbacks, execution);
-            if (response == null || response.getResult() == null || response.getResult().getOutput().getText() == null)
-                throw IacException.invalidState("模型未返回回复");
-            if (execution != null) execution.succeeded(response);
-            return new Result(response.getResult().getOutput().getText(), (System.nanoTime()-start)/1000000,
-                    response.getMetadata().getModel(), List.copyOf(calledTools));
+        try {
+            Result result;
+            try (var session = execution == null ? tools.open(snapshot)
+                    : execution.step("MCP", "连接与发现", () -> tools.open(snapshot))) {
+                phase="模型调用";
+                List<String> calledTools=new ArrayList<>();
+                var callbacks=java.util.Arrays.stream(session.callbacks()).map(callback -> new org.springframework.ai.tool.ToolCallback() {
+                    public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() { return callback.getToolDefinition(); }
+                    public String call(String arguments) { calledTools.add(callback.getToolDefinition().name()); try { return callback.call(arguments); } catch (RuntimeException error) { throw IacException.invalidState("MCP 工具调用失败，请检查工具服务与授权配置"); } }
+                }).toArray(org.springframework.ai.tool.ToolCallback[]::new);
+                var prompt = new Prompt(messages);
+                var response = models.call(prompt, snapshot, callbacks, execution, source, run);
+                if (response == null || response.getResult() == null || response.getResult().getOutput().getText() == null)
+                    throw IacException.invalidState("模型未返回回复");
+                if (execution != null) execution.succeeded(response);
+                result = new Result(response.getResult().getOutput().getText(), (System.nanoTime()-start)/1000000,
+                        response.getMetadata().getModel(), List.copyOf(calledTools));
+            }
+            success = true;
+            return result;
         } catch (IacException error) { throw error; }
         catch (RuntimeException error) { throw IacException.invalidState(phase+"失败，请检查对应服务连接、认证引用及超时配置"); }
+        finally { run.finish(success); }
     }
     public record Request(String configJson, List<Turn> messages, String agentId, Integer versionNo, String sessionId) {
         public Request(String configJson, List<Turn> messages, String agentId, Integer versionNo) { this(configJson,messages,agentId,versionNo,null); }

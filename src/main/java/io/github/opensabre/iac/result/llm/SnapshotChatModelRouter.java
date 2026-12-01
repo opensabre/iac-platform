@@ -1,5 +1,8 @@
 package io.github.opensabre.iac.result.llm;
 
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.AgentRun;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -28,16 +31,23 @@ public class SnapshotChatModelRouter {
     private final ObjectMapper objectMapper;
     private final SecretReferenceResolver secrets;
     private final MeterRegistry meters;
+    private final IacRuntimeMetrics runtimeMetrics;
 
     SnapshotChatModelRouter(ObjectMapper objectMapper, SecretReferenceResolver secrets) {
         this(objectMapper, secrets, new SimpleMeterRegistry());
     }
 
+    SnapshotChatModelRouter(ObjectMapper objectMapper, SecretReferenceResolver secrets, MeterRegistry meters) {
+        this(objectMapper, secrets, meters, new IacRuntimeMetrics(meters));
+    }
+
     @Autowired
-    public SnapshotChatModelRouter(ObjectMapper objectMapper, SecretReferenceResolver secrets, MeterRegistry meters) {
+    public SnapshotChatModelRouter(ObjectMapper objectMapper, SecretReferenceResolver secrets, MeterRegistry meters,
+                                   IacRuntimeMetrics runtimeMetrics) {
         this.objectMapper = objectMapper;
         this.secrets = secrets;
         this.meters = meters;
+        this.runtimeMetrics = runtimeMetrics;
     }
 
     /** Executes the frozen primary model and ordered fallbacks; no deployment default is substituted. */
@@ -51,6 +61,12 @@ public class SnapshotChatModelRouter {
     /** Runs candidates in order and captures model attempts and tool execution for the current request. */
     public ChatResponse call(Prompt prompt, JsonNode agentSnapshot, ToolCallback[] callbacks,
                              InvocationHistory.Execution execution) {
+        return call(prompt, agentSnapshot, callbacks, execution, Source.BUSINESS, null);
+    }
+
+    /** Records runtime metrics alongside the existing invocation history. */
+    public ChatResponse call(Prompt prompt, JsonNode agentSnapshot, ToolCallback[] callbacks,
+                             InvocationHistory.Execution execution, Source source, AgentRun run) {
         if (execution != null) {
             callbacks = java.util.Arrays.stream(callbacks)
                     .map(callback -> measuredCallback(execution, callback)).toArray(ToolCallback[]::new);
@@ -68,10 +84,12 @@ public class SnapshotChatModelRouter {
         for (int index = 0; index < candidates.size(); index++) {
             JsonNode candidate = candidates.get(index);
             var sample = Timer.start(meters);
+            long started = System.nanoTime();
+            ChatResponse response = null;
             String route = index == 0 ? "primary" : "fallback";
             String outcome = "error";
             try {
-                ChatResponse response = execution == null
+                response = execution == null
                         ? create(taskModel(candidate, agentSnapshot)).call(executablePrompt)
                         : execution.step("MODEL", candidate.path("modelName").asText(),
                                 () -> create(taskModel(candidate, agentSnapshot)).call(executablePrompt));
@@ -81,6 +99,7 @@ public class SnapshotChatModelRouter {
                 last = exception;
             } finally {
                 sample.stop(meters.timer(ATTEMPT_METRIC, "route", route, "outcome", outcome));
+                runtimeMetrics.modelAttempt(candidate.path("id").asText(null), source, route, outcome, started, response, run);
             }
         }
         throw last==null?new IllegalStateException("Agent 没有可用模型快照"):last;

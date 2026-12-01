@@ -13,7 +13,7 @@ class IacModelMonitoringControllerTest {
     @Test
     void reportsOnlyRecordedModelAttemptsWithDurationInMilliseconds() {
         var meters = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
-        var controller = new IacModelMonitoringController(meters);
+        var controller = new IacModelMonitoringController(meters, null);
         assertThat(controller.summary()).isEmpty();
 
         var primary = meters.timer(SnapshotChatModelRouter.ATTEMPT_METRIC, "route", "primary", "outcome", "error");

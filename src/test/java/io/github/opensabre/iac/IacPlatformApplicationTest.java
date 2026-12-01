@@ -11,6 +11,8 @@ import io.github.opensabre.governance.audit.aspect.AuditAspect;
 import io.github.opensabre.governance.dictionary.DictionaryProvider;
 import io.github.opensabre.governance.registration.GovernanceRegistrationEndpoint;
 import io.github.opensabre.iac.result.llm.SnapshotChatModelRouter;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.github.opensabre.iac.agent.dao.AgentChatSessionMapper;
 import io.github.opensabre.iac.agent.dao.AgentMapper;
 import io.github.opensabre.iac.agent.dao.AgentVersionMapper;
@@ -190,7 +192,7 @@ public class IacPlatformApplicationTest {
                  "assetSnapshots":{"primaryModel":{"id":"model"},"mcpServers":[],"skills":[],"fallbackModels":[]}}
                 """);
         when(versions.selectOne(any())).thenReturn(version);
-        when(modelRouter.call(any(), any(), any(), any(InvocationHistory.Execution.class)))
+        when(modelRouter.call(any(), any(), any(), any(InvocationHistory.Execution.class), eq(Source.BUSINESS), any()))
                 .thenAnswer(invocation -> invocation.<InvocationHistory.Execution>getArgument(3)
                         .step("MODEL", "test-model", () -> new ChatResponse(
                                 List.of(new Generation(new AssistantMessage("Hello from the published Agent"))),
@@ -220,6 +222,9 @@ public class IacPlatformApplicationTest {
         assertThat(execution.getValue().getRequestId()).isEqualTo(reply.path("requestId").asText());
         assertThat(execution.getValue().getSessionId()).isEqualTo(session.getValue().getId());
         assertThat(execution.getValue().getStatus()).isEqualTo("SUCCEEDED");
+        assertThat(applicationContext.getBean(MeterRegistry.class).get("iac.runtime.duration")
+                .tags("kind", "agent", "asset", "agent-1", "version", "2", "source", "business", "outcome", "success")
+                .timer().count()).isEqualTo(1);
         assertThat(execution.getValue().getInputTokens()).isEqualTo(3);
         assertThat(execution.getValue().getStepsJson()).contains("test-model").doesNotContain("Hello");
     }

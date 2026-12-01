@@ -1,5 +1,7 @@
 package io.github.opensabre.iac.modelprofile;
 
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.openai.errors.OpenAIServiceException;
 import io.github.opensabre.iac.result.llm.SecretReferenceException;
@@ -34,7 +36,7 @@ class ModelConnectionTestServiceTest {
         when(router.create(any())).thenReturn(model);
         when(model.call(any(Prompt.class))).thenReturn(mock(ChatResponse.class));
 
-        var result = new ModelConnectionTestService(mapper, router, new ObjectMapper()).test("model-1");
+        var result = new ModelConnectionTestService(mapper, router, new ObjectMapper(), new IacRuntimeMetrics(new SimpleMeterRegistry())).test("model-1");
 
         assertThat(result.success()).isTrue();
         assertThat(result.message()).doesNotContain("IAC_MODEL_API_KEY");
@@ -50,7 +52,7 @@ class ModelConnectionTestServiceTest {
         when(mapper.selectById("model-1")).thenReturn(profile);
         when(router.create(any())).thenThrow(new IllegalStateException("Authorization: Bearer leaked-secret"));
 
-        var result = new ModelConnectionTestService(mapper, router, new ObjectMapper()).test("model-1");
+        var result = new ModelConnectionTestService(mapper, router, new ObjectMapper(), new IacRuntimeMetrics(new SimpleMeterRegistry())).test("model-1");
 
         assertThat(result.success()).isFalse();
         assertThat(result.message()).doesNotContain("leaked-secret").doesNotContain("Authorization");
@@ -79,7 +81,7 @@ class ModelConnectionTestServiceTest {
         when(mapper.selectById("model-1")).thenReturn(new IacModelProfile());
         when(router.create(any())).thenThrow(failure);
 
-        var result = new ModelConnectionTestService(mapper, router, new ObjectMapper()).test("model-1");
+        var result = new ModelConnectionTestService(mapper, router, new ObjectMapper(), new IacRuntimeMetrics(new SimpleMeterRegistry())).test("model-1");
 
         assertThat(result.success()).isFalse();
         assertThat(result.code()).isEqualTo(expectedCode);

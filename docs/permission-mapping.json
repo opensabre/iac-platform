@@ -12,7 +12,7 @@
       "code": "iac:model:monitoring",
       "sourceRoleResource": "iqc:model:view",
       "controller": "IacModelMonitoringController",
-      "handler": "summary"
+      "handler": "report"
     },
     {
       "code": "iac:model:list",

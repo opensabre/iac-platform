@@ -97,7 +97,7 @@ public class AgentChatSessionService {
         var execution = invocations.start("API", caller, version.getAgentId(), version.getVersionNo(),
                 sessionId, null, null, null);
         try {
-            var reply = chat.published(version.getConfigJson(), input, execution);
+            var reply = chat.published(version.getConfigJson(), input, execution, version.getAgentId(), version.getVersionNo());
             var now = LocalDateTime.now();
             List<SavedMessage> history = new ArrayList<>();
             addTurn(history, input, reply, execution.requestId(), startedAt, now);
