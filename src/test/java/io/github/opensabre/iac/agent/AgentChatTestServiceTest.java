@@ -1,5 +1,8 @@
 package io.github.opensabre.iac.agent;
 
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.opensabre.iac.result.llm.SnapshotChatModelRouter;
 import io.github.opensabre.iac.result.llm.SnapshotMcpToolProvider;
@@ -20,7 +23,7 @@ class AgentChatTestServiceTest {
     final SnapshotChatModelRouter models=mock(SnapshotChatModelRouter.class);
     final SnapshotMcpToolProvider tools=mock(SnapshotMcpToolProvider.class);
     final io.github.opensabre.iac.agent.dao.AgentVersionMapper versions=mock(io.github.opensabre.iac.agent.dao.AgentVersionMapper.class);
-    final AgentChatTestService service=new AgentChatTestService(json,assets,models,tools,versions);
+    final AgentChatTestService service=new AgentChatTestService(json,assets,models,tools,versions,new IacRuntimeMetrics(new SimpleMeterRegistry()));
     final String config="{\"schemaVersion\":\"3.0\",\"systemPrompt\":\"Use a friendly tone\",\"primaryModelProfileId\":\"m1\"}";
 
     @Test void rejectsLegacyRulesWithoutCallingModels() {
@@ -34,11 +37,11 @@ class AgentChatTestServiceTest {
         when(assets.snapshot(any())).thenReturn(snapshot);
         var session=mock(SnapshotMcpToolProvider.Session.class);
         when(session.callbacks()).thenReturn(new ToolCallback[0]); when(tools.open(any())).thenReturn(session);
-        when(models.call(any(Prompt.class),any(),any(ToolCallback[].class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("hello")))));
+        when(models.call(any(Prompt.class),any(),any(ToolCallback[].class), isNull(), eq(Source.DEBUG), any())).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("hello")))));
         var result=service.chat(new AgentChatTestService.Request(config,List.of(new AgentChatTestService.Turn("user","hi"),new AgentChatTestService.Turn("assistant","hello"),new AgentChatTestService.Turn("user","remember me?"))));
         assertThat(result.content()).isEqualTo("hello");
         var prompt=org.mockito.ArgumentCaptor.forClass(Prompt.class);
-        verify(models).call(prompt.capture(),any(),any(ToolCallback[].class));
+        verify(models).call(prompt.capture(),any(),any(ToolCallback[].class), isNull(), eq(Source.DEBUG), any());
         assertThat(prompt.getValue().getInstructions()).hasSize(4);
         assertThat(prompt.getValue().getInstructions().getFirst().getText()).contains("Be concise","Use a friendly tone");
         verify(session).close();
@@ -56,10 +59,10 @@ class AgentChatTestServiceTest {
         when(versions.selectOne(any())).thenReturn(version);
         var session=mock(SnapshotMcpToolProvider.Session.class);
         when(session.callbacks()).thenReturn(new ToolCallback[0]);when(tools.open(any())).thenReturn(session);
-        when(models.call(any(Prompt.class),any(),any(ToolCallback[].class))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("ok")))));
+        when(models.call(any(Prompt.class),any(),any(ToolCallback[].class), isNull(), eq(Source.DEBUG), any())).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("ok")))));
         service.chat(new AgentChatTestService.Request(config,List.of(new AgentChatTestService.Turn("user","hi")),"agent-1",2));
         var prompt=org.mockito.ArgumentCaptor.forClass(Prompt.class);
-        verify(models).call(prompt.capture(),any(),any(ToolCallback[].class));
+        verify(models).call(prompt.capture(),any(),any(ToolCallback[].class), isNull(), eq(Source.DEBUG), any());
         assertThat(prompt.getValue().getInstructions().getFirst().getText()).isEqualTo("Pinned prompt");
         verifyNoInteractions(assets);
     }

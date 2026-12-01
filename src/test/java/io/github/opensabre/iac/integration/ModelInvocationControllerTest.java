@@ -1,6 +1,11 @@
 package io.github.opensabre.iac.integration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.opensabre.iac.agent.AgentService;
+import io.github.opensabre.iac.agent.model.AgentVersion;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.github.opensabre.iac.invocation.InvocationHistory;
 import io.github.opensabre.iac.shared.IacDataScope;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,8 +31,10 @@ class ModelInvocationControllerTest {
     private final SnapshotMcpToolProvider tools = mock(SnapshotMcpToolProvider.class);
     private final InvocationHistory history = mock(InvocationHistory.class);
     private final InvocationHistory.Execution execution = mock(InvocationHistory.Execution.class);
+    private final AgentService agents = mock(AgentService.class);
+    private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
     private final ModelInvocationController controller = new ModelInvocationController(access, models, tools, json,
-            history, mock(IacDataScope.class));
+            history, mock(IacDataScope.class), agents, new IacRuntimeMetrics(meters));
 
     @BeforeEach
     void configureHistory() {
@@ -47,7 +54,7 @@ class ModelInvocationControllerTest {
         var request = request();
         var response = new ChatResponse(List.of(new Generation(new AssistantMessage("answer"))),
                 ChatResponseMetadata.builder().model("provider-model").usage(new DefaultUsage(0,17)).build());
-        when(models.call(any(Prompt.class),same(request.snapshot()), any(), same(execution))).thenReturn(response);
+        when(models.call(any(Prompt.class),same(request.snapshot()), any(), same(execution), eq(Source.BUSINESS), isNull())).thenReturn(response);
         var reply = controller.invoke(request);
         assertThat(reply.content()).isEqualTo("answer");
         assertThat(reply.model()).isEqualTo("provider-model");
@@ -56,17 +63,37 @@ class ModelInvocationControllerTest {
         verify(execution).succeeded(response);
         verify(access).requireConsumer();
         var prompt = org.mockito.ArgumentCaptor.forClass(Prompt.class);
-        verify(models).call(prompt.capture(),same(request.snapshot()), any(), same(execution));
+        verify(models).call(prompt.capture(),same(request.snapshot()), any(), same(execution), eq(Source.BUSINESS), isNull());
         assertThat(prompt.getValue().getInstructions()).extracting(message -> message.getText())
                 .containsExactly("instructions","question");
         assertThat(request.snapshot().path("taskOverrides").path("temperature").asDouble()).isZero();
         verifyNoInteractions(tools);
     }
     @Test void absentUsageStaysUnknown() throws Exception {
-        when(models.call(any(Prompt.class), any(), any(), same(execution))).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("answer")))));
+        when(models.call(any(Prompt.class), any(), any(), same(execution), eq(Source.BUSINESS), isNull())).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("answer")))));
         var reply = controller.invoke(request());
         assertThat(reply.inputTokens()).isNull(); assertThat(reply.outputTokens()).isNull();
     }
+    @Test void countsOnlyVerifiedPublishedAgentReferences() throws Exception {
+        var request = request();
+        var attributed = new ModelInvocationController.Request(request.snapshot(), request.messages(), null, null, "a1", 2);
+        var version = new AgentVersion();
+        version.setAgentId("a1");
+        version.setVersionNo(2);
+        version.setStatus("PUBLISHED");
+        version.setConfigJson("{}");
+        when(agents.version("a1", 2)).thenReturn(version);
+        assertThatThrownBy(() -> controller.invoke(attributed)).hasMessageContaining("不一致");
+        verifyNoInteractions(models);
+
+        version.setConfigJson(request.snapshot().path("configJson").toString());
+        when(models.call(any(Prompt.class), same(request.snapshot()), any(), same(execution),
+                eq(Source.BUSINESS), any())).thenReturn(new ChatResponse(List.of(new Generation(new AssistantMessage("answer")))));
+        assertThat(controller.invoke(attributed).content()).isEqualTo("answer");
+        assertThat(meters.get("iac.runtime.duration").tags("kind", "agent", "asset", "a1", "version", "2",
+                "source", "business", "outcome", "success").timer().count()).isEqualTo(1);
+    }
+
     @Test void rejectsUntrustedRequestsBeforeModelOrMcpAccess() throws Exception {
         when(access.requireConsumer()).thenThrow(new IllegalStateException("untrusted"));
         assertThatThrownBy(() -> controller.invoke(request())).hasMessage("untrusted");

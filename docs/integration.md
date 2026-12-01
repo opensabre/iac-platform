@@ -45,3 +45,15 @@ sum by (route) (rate(iac_model_attempt_seconds_sum[5m]))
 ```
 
 管理端「模型管理 → 模型运行统计」通过 `GET /api/iac/agent-assets/models/monitoring` 读取当前响应实例自启动以来的次数与平均耗时，需授权 `iac:model:monitoring`。空结果表示该实例尚未记录调用。跨实例与历史趋势通过 Prometheus 查询。
+
+### 跨实例运行监控
+
+管理端「模型管理 → 运行监控」复用 `iac:model:monitoring`。在原统计地址增加 `view=runtime` 查询参数即可返回历史报告，省略参数仍返回当前实例的主备汇总。历史报告支持最近 1 小时、24 小时和 7 天，以及业务调用、智能体调试、连接测试与全部来源。
+
+- 模型按资产 ID 统计主备尝试。同一智能体运行可能关联多次模型尝试。供应商 SDK 在单个路由内的重试计入该尝试耗时。
+- 已发布智能体的公开执行接口自动按授权的智能体版本归属。
+- `POST /internal/iac/model/invoke` 可同时传入 `agentId` 和 `versionNo`。IAC 核对该已发布版本与请求中的 `configJson` 一致后，记录一次业务智能体运行。原请求体仍可用于直接模型调用。
+- Token 来自供应商响应，缺失字段显示为未知。用量完整率以输入和输出都已上报的模型尝试为分子；已上报总 Token 汇总实际取得的字段。仅在 IAC 内执行的请求纳入统计。
+- Prometheus 范围统计基于抓取样本，数据最早在首次抓取后可见；窗口边界的次数与用量为估算。每实例分别跟踪最多 100 个模型 ID 和 100 个智能体版本组合，超出的资产合并到「未归属」。
+
+部署 IAC 时将 `PROMETHEUS_URL` 指向已有的内网查询地址，并确认采集目标标签 `application=iac-platform`。验证 Prometheus Targets 为 UP，生成有用量和主备切换的样本，再核对管理页。浏览器只通过 IAC 查询。

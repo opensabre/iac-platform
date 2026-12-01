@@ -1,5 +1,9 @@
 package io.github.opensabre.iac.integration;
 
+import io.github.opensabre.iac.agent.AgentService;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.AgentRun;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.opensabre.iac.governance.IacException;
 import io.github.opensabre.iac.invocation.InvocationHistory;
@@ -32,6 +36,8 @@ public class ModelInvocationController {
 
     private final InvocationHistory history;
     private final IacDataScope scope;
+    private final AgentService agents;
+    private final IacRuntimeMetrics metrics;
 
     /** Executes the caller's frozen capability and records its outcome under a generated request ID. */
     @PostMapping("/invoke")
@@ -69,24 +75,29 @@ public class ModelInvocationController {
         var snapshot = request.snapshot();
         String agentId = identifier(snapshot.path("agentId"));
         if (agentId == null) agentId = identifier(snapshot.path("id"));
+        var run = attributedRun(request, configuration);
         var execution = history.start("INTERNAL", caller, agentId,
                 snapshot.path("versionNo").canConvertToInt() ? snapshot.path("versionNo").asInt() : null,
                 null, request.businessReference(), scope.owner(), scope.groupId());
+        boolean success = false;
         ChatResponse response;
         try {
             if (Boolean.TRUE.equals(request.toolsEnabled())) {
                 try (var session = execution.step("MCP", "连接与发现", () -> tools.open(snapshot))) {
-                    response = models.call(prompt, snapshot, session.callbacks(), execution);
+                    response = models.call(prompt, snapshot, session.callbacks(), execution, Source.BUSINESS, run);
                 }
             } else {
-                response = models.call(prompt, snapshot, new ToolCallback[0], execution);
+                response = models.call(prompt, snapshot, new ToolCallback[0], execution, Source.BUSINESS, run);
             }
             if (response == null || response.getResult() == null || response.getResult().getOutput().getText() == null)
                 throw IacException.invalidState("模型返回为空");
+            success = true;
         } catch (RuntimeException failure) {
             var diagnostic = ModelFailure.from(failure);
             execution.failed(diagnostic.name());
             throw IacException.invalidState(diagnostic.message() + "，请求 ID " + execution.requestId());
+        } finally {
+            if (run != null) run.finish(success);
         }
         execution.succeeded(response);
         var metadata = response.getMetadata();
@@ -96,13 +107,39 @@ public class ModelInvocationController {
                 reported ? usage.getPromptTokens() : null, reported ? usage.getCompletionTokens() : null, execution.requestId());
     }
 
+    private AgentRun attributedRun(Request request, JsonNode configuration) {
+        if (request.agentId() == null && request.versionNo() == null) return null;
+        if (request.agentId() == null || request.agentId().isBlank()
+                || request.versionNo() == null || request.versionNo() < 1) {
+            throw IacException.invalidArgument("智能体与版本必须同时指定");
+        }
+        var version = agents.version(request.agentId(), request.versionNo());
+        if (!"PUBLISHED".equals(version.getStatus())) {
+            throw IacException.invalidArgument("运行归属需要已发布的智能体版本");
+        }
+        JsonNode stored;
+        try {
+            stored = json.readTree(version.getConfigJson());
+        } catch (java.io.IOException invalid) {
+            throw IacException.invalidState("智能体版本配置无效");
+        }
+        if (!configuration.equals(stored)) {
+            throw IacException.invalidArgument("调用快照与已发布的智能体版本不一致");
+        }
+        return metrics.startAgentRun(version.getAgentId(), version.getVersionNo(), Source.BUSINESS);
+    }
+
     private static String identifier(JsonNode value) {
         String id = value.asText("");
         return id.matches("[A-Za-z0-9_-]{1,64}") ? id : null;
     }
 
     public record Turn(String role, String content) { }
-    public record Request(JsonNode snapshot, List<Turn> messages, Boolean toolsEnabled, String businessReference) {
+    public record Request(JsonNode snapshot, List<Turn> messages, Boolean toolsEnabled, String businessReference,
+                          String agentId, Integer versionNo) {
+        public Request(JsonNode snapshot, List<Turn> messages, Boolean toolsEnabled, String businessReference) {
+            this(snapshot, messages, toolsEnabled, businessReference, null, null);
+        }
         public Request(JsonNode snapshot, List<Turn> messages, Boolean toolsEnabled) {
             this(snapshot, messages, toolsEnabled, null);
         }

@@ -1,6 +1,13 @@
 package io.github.opensabre.iac.result.llm;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.chat.metadata.DefaultUsage;
+import org.springframework.ai.chat.metadata.ChatResponseMetadata;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
+import io.micrometer.prometheusmetrics.PrometheusConfig;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
+import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.model.Generation;
@@ -62,6 +69,39 @@ class SnapshotChatModelRouterTest {
         verify(fallback).call(any(Prompt.class));
         assertThat(meters.get("iac.model.attempt").tags("route", "primary", "outcome", "error").timer().count()).isEqualTo(1);
         assertThat(meters.get("iac.model.attempt").tags("route", "fallback", "outcome", "success").timer().count()).isEqualTo(1);
+        verifyNoInteractions(defaultModel);
+    }
+
+    @Test
+    void recordsRuntimeUsageAcrossFallbackAttempts() throws Exception {
+        ChatModel primary=mock(ChatModel.class),fallback=mock(ChatModel.class),defaultModel=mock(ChatModel.class);
+        ChatResponse expected=mock(ChatResponse.class); when(primary.call(any(Prompt.class))).thenThrow(new IllegalStateException("primary down")); when(fallback.call(any(Prompt.class))).thenReturn(expected);
+        when(expected.getResult()).thenReturn(mock(Generation.class));
+        when(expected.getMetadata()).thenReturn(ChatResponseMetadata.builder().usage(new DefaultUsage(0, 17)).build());
+        var meters = new PrometheusMeterRegistry(PrometheusConfig.DEFAULT);
+        var metrics = new IacRuntimeMetrics(meters);
+        var run = metrics.startAgentRun("agent-1", 2, Source.BUSINESS);
+        SnapshotChatModelRouter router = spy(new SnapshotChatModelRouter(new ObjectMapper(), mock(SecretReferenceResolver.class),
+                meters, metrics));
+        doReturn(primary,fallback).when(router).create(any());
+        var snapshot=new ObjectMapper().readTree("""
+          {"configJson":{"schemaVersion":"3.0","assetSnapshots":{"primaryModel":{"id":"p"},"fallbackModels":[{"id":"f"}]}}}
+          """);
+        assertThat(router.call(mock(Prompt.class), snapshot, new ToolCallback[0], null, Source.BUSINESS, run)).isSameAs(expected);
+        run.finish(true);
+        verify(primary).call(any(Prompt.class));
+        verify(fallback).call(any(Prompt.class));
+        assertThat(meters.get("iac.model.attempt").tags("route", "primary", "outcome", "error").timer().count()).isEqualTo(1);
+        assertThat(meters.get("iac.model.attempt").tags("route", "fallback", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(meters.get("iac.runtime.duration").tags("kind", "agent", "asset", "agent-1",
+                "version", "2", "outcome", "success").timer().count()).isEqualTo(1);
+        assertThat(meters.get("iac.runtime.associated.attempts").tag("asset", "agent-1").counter().count()).isEqualTo(2);
+        assertThat(meters.get("iac.runtime.complete.usage").tag("asset", "agent-1").counter().count()).isEqualTo(1);
+        assertThat(meters.get("iac.runtime.tokens").tags("asset", "f", "direction", "input").counter().count()).isZero();
+        assertThat(meters.get("iac.runtime.tokens").tags("asset", "agent-1", "direction", "output").counter().count()).isEqualTo(17);
+        assertThat(meters.find("iac.runtime.tokens").tag("asset", "p").counter()).isNull();
+        assertThat(meters.scrape()).contains("iac_runtime_duration_seconds_bucket", "iac_runtime_associated_attempts_total",
+                "iac_runtime_tokens_total", "iac_runtime_complete_usage_total", "iac_runtime_created_timestamp_seconds");
         verifyNoInteractions(defaultModel);
     }
 }
