@@ -13,7 +13,13 @@ import io.github.opensabre.governance.registration.GovernanceRegistrationEndpoin
 import io.github.opensabre.iac.result.llm.SnapshotChatModelRouter;
 import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.github.opensabre.iac.agent.AgentAssetReferenceValidator;
+import io.github.opensabre.iac.agent.AgentConfiguration;
 import io.github.opensabre.iac.agent.dao.AgentChatSessionMapper;
+import io.github.opensabre.iac.mcp.dao.IacMcpServerMapper;
+import io.github.opensabre.iac.modelprofile.dao.IacModelProfileMapper;
+import io.github.opensabre.iac.modelprofile.model.IacModelProfile;
+import io.github.opensabre.iac.skill.dao.IacSkillMapper;
 import io.github.opensabre.iac.agent.dao.AgentMapper;
 import io.github.opensabre.iac.agent.dao.AgentVersionMapper;
 import io.github.opensabre.iac.agent.model.Agent;
@@ -244,26 +250,66 @@ public class IacPlatformApplicationTest {
     }
 
     @Test
-    void editsImportedSkillAndRestoresNullableFieldsFromHistory() throws Exception {
+    void importsAndRollsBackImmutableSkillPackages() throws Exception {
         var jdbc = applicationContext.getBean(JdbcTemplate.class);
         var skills = applicationContext.getBean(IacSkillService.class);
         createBaselineTables(jdbc, "iac_skill", "iac_skill_version");
+        var migration = new ClassPathResource("db/migration/mysql/ddl/V1.1.3__ddl_skill_packages.sql")
+                .getContentAsString(StandardCharsets.UTF_8);
+        // H2 requires separate ALTER statements for column modifications.
+        for (String ddl : migration.split(";")) {
+            if (!ddl.isBlank()) {
+                String[] parts = ddl.strip().split("\\s+", 4);
+                for (String clause : parts[3].split(",\\s*")) {
+                    jdbc.execute("ALTER TABLE " + parts[2] + " " + clause);
+                }
+            }
+        }
 
-        var initial = skills.create("Original", "SKILL_TEST", null, "Original instructions", null, null);
-        jdbc.update("UPDATE iac_skill SET code = ? WHERE id = ?", "legacy-skill", initial.getId());
-        jdbc.update("UPDATE iac_skill_version SET code = ? WHERE skill_id = ?", "legacy-skill", initial.getId());
-        var updated = skills.update(initial.getId(), "Edited", "Description", "Updated instructions",
-                "{\"type\":\"object\"}", "{\"type\":\"object\"}");
-        assertThat(updated.getCode()).isEqualTo("legacy-skill");
-        assertThat(updated.getVersionNo()).isEqualTo(2);
-        skills.rollback(initial.getId(), 1);
-        var stored = skills.list().stream().filter(skill -> skill.getId().equals(initial.getId())).findFirst().orElseThrow();
-        assertThat(stored.getName()).isEqualTo("Original");
-        assertThat(stored.getDescription()).isNull();
-        assertThat(stored.getInputSchemaJson()).isNull();
-        assertThat(stored.getOutputSchemaJson()).isNull();
-        assertThat(skills.versions(initial.getId())).extracting(IacSkillVersion::getVersionNo)
-                .containsExactly(3, 2, 1);
+        byte[] initial = skillZip("Original instructions", "references/guide.md");
+        assertThat(skills.preview(initial).versionNo()).isEqualTo(1);
+        assertThat(skills.list()).isEmpty();
+        assertThat(skills.importPackage(initial).versionNo()).isEqualTo(1);
+        var id = skills.list().getFirst().getId();
+        var models = mock(IacModelProfileMapper.class);
+        var model = new IacModelProfile();
+        model.setStatus("ENABLED");
+        when(models.selectById("test-model")).thenReturn(model);
+        var validator = new AgentAssetReferenceValidator(models, mock(IacMcpServerMapper.class),
+                applicationContext.getBean(IacSkillMapper.class));
+        var config = new AgentConfiguration("3.0", "Prompt", null, List.of(), List.of(), List.of(),
+                "test-model", List.of(), List.of(), List.of(id), null);
+        var frozen = validator.snapshot(config).skills().getFirst();
+        assertThat(skills.importPackage(skillZip("Updated instructions", "scripts/helper.sh")).versionNo()).isEqualTo(2);
+        assertThat(frozen.versionNo()).isEqualTo(1);
+        assertThat(frozen.instructions()).isEqualTo("Original instructions");
+        assertThat(validator.snapshot(config).skills().getFirst().instructions()).isEqualTo("Updated instructions");
+        assertThat(skills.list()).hasSize(1);
+        assertThat(skills.versionDetail(id, 1).skillMarkdown()).contains("Original instructions");
+        assertThat(skills.versionDetail(id, 1).files()).extracting(IacSkillService.PackageEntry::path)
+                .containsExactly("SKILL.md", "references/guide.md");
+        skills.setEnabled(id, false);
+        assertThat(skills.rollback(id, 1).getStatus()).isEqualTo("DISABLED");
+        assertThat(skills.list().getFirst().getInstructions()).isEqualTo("Original instructions");
+        assertThat(skills.versions(id)).extracting(IacSkillVersion::getVersionNo).containsExactly(3, 2, 1);
+        assertThat(skills.versionDetail(id, 3).files()).isEqualTo(skills.versionDetail(id, 1).files());
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> skills.importPackage(skillZip("Invalid", "../escape.txt")))
+                .hasMessageContaining("无效路径");
+        assertThat(skills.versions(id)).hasSize(3);
+    }
+
+    private static byte[] skillZip(String instructions, String extraPath) throws Exception {
+        var bytes = new java.io.ByteArrayOutputStream();
+        try (var zip = new java.util.zip.ZipOutputStream(bytes)) {
+            zip.putNextEntry(new java.util.zip.ZipEntry("example-skill/SKILL.md"));
+            zip.write(("---\nname: example-skill\ndescription: Example Skill\n---\n" + instructions)
+                    .getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new java.util.zip.ZipEntry("example-skill/" + extraPath));
+            zip.write(new byte[]{1});
+            zip.closeEntry();
+        }
+        return bytes.toByteArray();
     }
 
     private void createBaselineTables(JdbcTemplate jdbc, String... tables) throws Exception {

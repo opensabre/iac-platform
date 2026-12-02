@@ -141,10 +141,10 @@
       "handler": "create"
     },
     {
-      "code": "iac:skill:update",
-      "sourceRoleResource": "iqc:skill:manage",
+      "code": "iac:skill:version-detail",
+      "sourceRoleResource": "iqc:skill:view",
       "controller": "IacSkillController",
-      "handler": "update"
+      "handler": "versionDetail"
     },
     {
       "code": "iac:skill:enable",

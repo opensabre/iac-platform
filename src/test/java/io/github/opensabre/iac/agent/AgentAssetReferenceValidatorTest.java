@@ -18,7 +18,7 @@ class AgentAssetReferenceValidatorTest {
         IacSkillMapper skills = mock(IacSkillMapper.class);
         IacModelProfile model = new IacModelProfile(); model.setId("m1"); model.setStatus("ENABLED"); model.setVersionNo(4);
         var skill = new io.github.opensabre.iac.skill.model.IacSkill();
-        skill.setId("s1"); skill.setStatus("ENABLED"); skill.setVersionNo(7); skill.setInstructions("fact extraction");
+        skill.setId("s1"); skill.setPackaged(true); skill.setStatus("ENABLED"); skill.setVersionNo(7); skill.setInstructions("fact extraction");
         when(models.selectById("m1")).thenReturn(model);
         when(skills.selectById("s1")).thenReturn(skill);
         var config = new AgentConfiguration("3.0", null, "prompt", null, null, null, null,

@@ -76,6 +76,9 @@ def migrate(args):
         if old == 'iqc_agent_chat_session' and target_fields == source_fields + ['caller']:
             older_source = True
             backfill_session_caller = True
+        package_fields = {'iqc_skill': ['packaged'], 'iqc_skill_version': ['package_zip']}
+        if old in package_fields and target_fields == source_fields + package_fields[old]:
+            older_source = True
         if source_fields != target_fields and not older_source:
             raise RuntimeError('Source/target schema column mismatch: ' + old)
         if compatibility_fields and all(column in source_fields for column in compatibility_fields):
@@ -86,7 +89,7 @@ def migrate(args):
                 raise RuntimeError('Source model has compatibility fields that IAC does not yet support')
         fields[old] = source_fields
         before[old] = fingerprint(args, 'source', old, source_fields)
-        if fingerprint(args, 'target', new, target_fields)['rows']:
+        if fingerprint(args, 'target', new, source_fields)['rows']:
             raise RuntimeError('Target asset tables must all be empty; never overwrite or merge')
     command = [args.mysqldump, '--defaults-extra-file=' + str(args.source_defaults_file),
                '--single-transaction', '--no-create-info', '--complete-insert', '--skip-add-locks',
