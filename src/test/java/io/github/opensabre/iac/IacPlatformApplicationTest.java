@@ -4,6 +4,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.core.io.ClassPathResource;
 import io.github.opensabre.iac.skill.model.IacSkillVersion;
 import io.github.opensabre.iac.skill.IacSkillService;
+import io.github.opensabre.iac.governance.IacException;
+import io.github.opensabre.iac.prompt.IacPromptService;
+import io.github.opensabre.iac.prompt.model.IacPromptVersion;
 import com.alibaba.cloud.nacos.NacosConfigManager;
 import com.alibaba.nacos.api.config.ConfigService;
 import io.github.opensabre.governance.errorcatalog.ErrorCatalogProvider;
@@ -266,9 +269,35 @@ public class IacPlatformApplicationTest {
                 .containsExactly(3, 2, 1);
     }
 
+    @Test
+    void managesPromptRevisionsWithoutOverwritingConcurrentEditsOrRestoringAvailability() throws Exception {
+        var jdbc = applicationContext.getBean(JdbcTemplate.class);
+        createTables(jdbc, "db/migration/mysql/ddl/V1.2.0__ddl_prompt_management.sql", "iac_prompt", "iac_prompt_version");
+        var prompts = applicationContext.getBean(IacPromptService.class);
+
+        var initial = prompts.create("REVIEW_PROMPT", "Review", null, "Line one\nLine two");
+        var id = initial.getId();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> prompts.create("REVIEW_PROMPT", "Duplicate", null, "Body"))
+                .isInstanceOf(IacException.class);
+        var edited = prompts.update(id, 1, "Revised", "Description", "New content");
+        assertThat(edited.getVersionNo()).isEqualTo(2);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> prompts.update(id, 1, "Stale", null, "Overwrite"))
+                .isInstanceOf(IacException.class);
+        assertThat(prompts.setEnabled(id, 2, false).getVersionNo()).isEqualTo(3);
+        var restored = prompts.restore(id, 3, 1);
+        assertThat(restored.getVersionNo()).isEqualTo(4);
+        assertThat(restored.getStatus()).isEqualTo("DISABLED");
+        assertThat(restored.getContent()).isEqualTo("Line one\nLine two");
+        assertThat(prompts.list()).extracting(prompt -> prompt.getDescription()).containsExactly((String) null);
+        assertThat(prompts.versions(id)).extracting(IacPromptVersion::getVersionNo).containsExactly(4, 3, 2, 1);
+    }
+
     private void createBaselineTables(JdbcTemplate jdbc, String... tables) throws Exception {
-        var baseline = new ClassPathResource("db/migration/mysql/baseline/B1.0.0__baseline.sql")
-                .getContentAsString(StandardCharsets.UTF_8);
+        createTables(jdbc, "db/migration/mysql/baseline/B1.0.0__baseline.sql", tables);
+    }
+
+    private void createTables(JdbcTemplate jdbc, String resource, String... tables) throws Exception {
+        var baseline = new ClassPathResource(resource).getContentAsString(StandardCharsets.UTF_8);
         // Reuse the production table definitions, omitting only MySQL storage options.
         for (String table : tables) {
             var ddl = Pattern.compile("(?s)CREATE TABLE `" + table + "` .*?\n\\) ENGINE=").matcher(baseline);

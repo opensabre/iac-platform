@@ -36,7 +36,7 @@ class IacMigrationMysqlIT {
         original.migrate(); original.validate();
         var destination = Flyway.configure().dataSource(SERVER+target+OPTIONS,"root","")
                 .locations("classpath:db/migration/mysql").load();
-        assertThat(destination.migrate().migrationsExecuted).isEqualTo(5);
+        assertThat(destination.migrate().migrationsExecuted).isEqualTo(6);
         destination.validate(); assertThat(destination.migrate().migrationsExecuted).isZero();
         try (var connection = DriverManager.getConnection(SERVER+source+OPTIONS,"root",""); var statement = connection.createStatement()) {
             // Include text resembling source table names to catch unsafe global SQL replacements.
@@ -113,7 +113,7 @@ class IacMigrationMysqlIT {
                     """);
         }
         var destination = Flyway.configure().dataSource(url, "root", "").locations("classpath:db/migration/mysql").load();
-        assertThat(destination.migrate().migrationsExecuted).isEqualTo(3);
+        assertThat(destination.migrate().migrationsExecuted).isEqualTo(4);
         destination.validate();
         assertThat(destination.migrate().migrationsExecuted).isZero();
         try (var connection = DriverManager.getConnection(url, "root", ""); var sql = connection.createStatement();
