@@ -23,4 +23,5 @@ public class IacSkill extends BasePo {
     private String outputSchemaJson;
     private String status;
     private Integer versionNo;
+    private Boolean packaged;
 }

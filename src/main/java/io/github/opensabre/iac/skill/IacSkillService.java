@@ -1,116 +1,146 @@
 package io.github.opensabre.iac.skill;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.opensabre.iac.governance.IacException;
 import io.github.opensabre.iac.skill.dao.IacSkillMapper;
 import io.github.opensabre.iac.skill.dao.IacSkillVersionMapper;
 import io.github.opensabre.iac.skill.model.IacSkill;
 import io.github.opensabre.iac.skill.model.IacSkillVersion;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Map;
 
-/** Manages reusable, credential-free Skill assets. */
+/** Manages versioned Agent Skill packages. */
 @Service
 public class IacSkillService {
     private final IacSkillMapper mapper;
-    private final ObjectMapper objectMapper;
     private final IacSkillVersionMapper versionMapper;
 
-    public IacSkillService(IacSkillMapper mapper, ObjectMapper objectMapper, IacSkillVersionMapper versionMapper) {
-        this.mapper = mapper; this.objectMapper = objectMapper; this.versionMapper = versionMapper;
+    public IacSkillService(IacSkillMapper mapper, IacSkillVersionMapper versionMapper) {
+        this.mapper = mapper;
+        this.versionMapper = versionMapper;
     }
 
-    /** Lists Skills with enabled items first and newest items first. */
     public List<IacSkill> list() {
-        return mapper.selectList(Wrappers.<IacSkill>lambdaQuery()
+        return mapper.selectList(Wrappers.<IacSkill>lambdaQuery().eq(IacSkill::getPackaged, true)
                 .orderByAsc(IacSkill::getStatus).orderByDesc(IacSkill::getCreatedTime));
     }
 
-    /** Creates an enabled Skill after validating its stable code and JSON schemas. */
+    public PackageDetail preview(byte[] zip) {
+        var contents = SkillArchive.read(zip);
+        var existing = mapper.selectOne(Wrappers.<IacSkill>lambdaQuery().eq(IacSkill::getCode, contents.name()));
+        return detail(contents, existing == null ? 1 : existing.getVersionNo() + 1);
+    }
+
     @Transactional
-    public IacSkill create(String name, String code, String description, String instructions,
-                           String inputSchemaJson, String outputSchemaJson) {
-        validate(name, instructions, inputSchemaJson, outputSchemaJson);
-        if (blank(code) || !code.matches("[A-Z][A-Z0-9_]{1,63}")) {
-            throw IacException.invalidArgument("Skill 编码必须为大写字母、数字或下划线");
+    public PackageDetail importPackage(byte[] zip) {
+        var contents = SkillArchive.read(zip);
+        var skill = mapper.selectOne(Wrappers.<IacSkill>lambdaQuery()
+                .eq(IacSkill::getCode, contents.name()).last("FOR UPDATE"));
+        boolean creating = skill == null;
+        if (creating) {
+            skill = new IacSkill();
+            skill.setStatus("ENABLED");
+            skill.setVersionNo(0);
         }
-        if (findByCode(code) != null) throw IacException.invalidState("Skill 编码已存在: " + code);
-        IacSkill skill = new IacSkill();
-        apply(skill, name, code, description, instructions, inputSchemaJson, outputSchemaJson);
-        skill.setStatus("ENABLED"); skill.setVersionNo(1); mapper.insert(skill); snapshot(skill);
-        return skill;
+        applyPackage(skill, contents);
+        if (creating) {
+            try {
+                mapper.insert(skill);
+            } catch (DuplicateKeyException exception) {
+                throw IacException.invalidState("同名 Skill 正在导入，请重试");
+            }
+        } else {
+            mapper.updateById(skill);
+        }
+        snapshot(skill, zip);
+        return detail(contents, skill.getVersionNo());
     }
 
-    /** Updates a Skill and increments its configuration version. */
-    @Transactional
-    public IacSkill update(String id, String name, String description, String instructions,
-                           String inputSchemaJson, String outputSchemaJson) {
-        IacSkill skill = require(id);
-        validate(name, instructions, inputSchemaJson, outputSchemaJson);
-        apply(skill, name, skill.getCode(), description, instructions, inputSchemaJson, outputSchemaJson);
-        skill.setVersionNo(skill.getVersionNo() + 1); mapper.updateById(skill); snapshot(skill);
-        return skill;
-    }
-
-    /** Changes availability without deleting historical references. */
     @Transactional
     public IacSkill setEnabled(String id, boolean enabled) {
-        IacSkill skill = require(id);
+        IacSkill skill = require(id, true);
         String status = enabled ? "ENABLED" : "DISABLED";
-        if (status.equals(skill.getStatus())) return skill;
-        skill.setStatus(status); skill.setVersionNo(skill.getVersionNo() + 1); mapper.updateById(skill); snapshot(skill); return skill;
+        if (!status.equals(skill.getStatus())) {
+            skill.setStatus(status);
+            mapper.updateById(skill);
+        }
+        return skill;
     }
 
     public List<IacSkillVersion> versions(String id) {
-        require(id);
+        require(id, false);
         return versionMapper.selectList(Wrappers.<IacSkillVersion>lambdaQuery()
-                .eq(IacSkillVersion::getSkillId, id).orderByDesc(IacSkillVersion::getVersionNo));
+                .eq(IacSkillVersion::getSkillId, id).isNotNull(IacSkillVersion::getPackageZip)
+                .orderByDesc(IacSkillVersion::getVersionNo));
+    }
+
+    public PackageDetail versionDetail(String id, int versionNo) {
+        return detail(SkillArchive.read(requireArchive(id, versionNo)), versionNo);
     }
 
     @Transactional
     public IacSkill rollback(String id, int versionNo) {
-        IacSkill skill = require(id);
-        IacSkillVersion version = versionMapper.selectOne(Wrappers.<IacSkillVersion>lambdaQuery()
-                .eq(IacSkillVersion::getSkillId, id).eq(IacSkillVersion::getVersionNo, versionNo));
-        if (version == null) throw IacException.notFound("Skill 版本不存在: " + versionNo);
-        apply(skill, version.getName(), skill.getCode(), version.getDescription(), version.getInstructions(),
-                version.getInputSchemaJson(), version.getOutputSchemaJson());
-        skill.setStatus(version.getStatus()); skill.setVersionNo(skill.getVersionNo() + 1);
-        mapper.updateById(skill); snapshot(skill); return skill;
-    }
-
-    private void snapshot(IacSkill skill) {
-        IacSkillVersion version = new IacSkillVersion(); version.setSkillId(skill.getId()); version.setVersionNo(skill.getVersionNo());
-        version.setName(skill.getName()); version.setCode(skill.getCode()); version.setDescription(skill.getDescription());
-        version.setInstructions(skill.getInstructions()); version.setInputSchemaJson(skill.getInputSchemaJson());
-        version.setOutputSchemaJson(skill.getOutputSchemaJson()); version.setStatus(skill.getStatus()); versionMapper.insert(version);
-    }
-
-    private IacSkill findByCode(String code) {
-        return mapper.selectOne(Wrappers.<IacSkill>lambdaQuery().eq(IacSkill::getCode, code));
-    }
-    private IacSkill require(String id) {
-        IacSkill skill = mapper.selectById(id);
-        if (skill == null) throw IacException.notFound("Skill 不存在: " + id);
+        IacSkill skill = require(id, true);
+        byte[] zip = requireArchive(id, versionNo);
+        applyPackage(skill, SkillArchive.read(zip));
+        mapper.updateById(skill);
+        snapshot(skill, zip);
         return skill;
     }
-    private void validate(String name, String instructions, String input, String output) {
-        if (blank(name) || blank(instructions)) throw IacException.invalidArgument("Skill 名称和指令不能为空");
-        if (instructions.length() > 16000) throw IacException.invalidArgument("Skill 指令不能超过 16000 字符");
-        validateJson(input, "输入 Schema"); validateJson(output, "输出 Schema");
+
+    private byte[] requireArchive(String id, int versionNo) {
+        IacSkillVersion version = versionMapper.selectPackageVersion(id, versionNo);
+        if (version == null || version.getPackageZip() == null) {
+            throw IacException.notFound("Skill 版本不存在：" + versionNo);
+        }
+        return version.getPackageZip();
     }
-    private void validateJson(String value, String label) {
-        if (blank(value)) return;
-        try { if (!objectMapper.readTree(value).isObject()) throw IacException.invalidArgument(label + " 必须是 JSON 对象"); }
-        catch (IacException exception) { throw exception; }
-        catch (Exception exception) { throw IacException.invalidArgument(label + " 不是有效 JSON", exception); }
+
+    private static void applyPackage(IacSkill skill, SkillArchive.Contents contents) {
+        skill.setPackaged(true);
+        skill.setName(contents.name());
+        skill.setCode(contents.name());
+        skill.setDescription(contents.description());
+        skill.setInstructions(contents.instructions());
+        skill.setInputSchemaJson(null);
+        skill.setOutputSchemaJson(null);
+        skill.setVersionNo(skill.getVersionNo() + 1);
     }
-    private static void apply(IacSkill skill, String name, String code, String description, String instructions, String input, String output) {
-        skill.setName(name.trim()); skill.setCode(code); skill.setDescription(description);
-        skill.setInstructions(instructions.trim()); skill.setInputSchemaJson(input); skill.setOutputSchemaJson(output);
+
+    private void snapshot(IacSkill skill, byte[] zip) {
+        var version = new IacSkillVersion();
+        version.setSkillId(skill.getId());
+        version.setVersionNo(skill.getVersionNo());
+        version.setName(skill.getName());
+        version.setCode(skill.getCode());
+        version.setDescription(skill.getDescription());
+        version.setInstructions(skill.getInstructions());
+        version.setStatus(skill.getStatus());
+        version.setPackageZip(zip);
+        versionMapper.insert(version);
     }
-    private static boolean blank(String value) { return value == null || value.isBlank(); }
+
+    private IacSkill require(String id, boolean lock) {
+        var query = Wrappers.<IacSkill>lambdaQuery().eq(IacSkill::getId, id).eq(IacSkill::getPackaged, true);
+        if (lock) query.last("FOR UPDATE");
+        IacSkill skill = mapper.selectOne(query);
+        if (skill == null) throw IacException.notFound("Skill 不存在：" + id);
+        return skill;
+    }
+
+    private static PackageDetail detail(SkillArchive.Contents contents, int versionNo) {
+        var files = contents.files().stream()
+                .map(entry -> new PackageEntry(entry.path(), entry.size(), entry.directory())).toList();
+        return new PackageDetail(contents.name(), contents.description(), contents.metadata(),
+                contents.skillMarkdown(), files, versionNo);
+    }
+
+    public record PackageDetail(String name, String description, Map<String, Object> metadata,
+                                String skillMarkdown, List<PackageEntry> files, int versionNo) {}
+
+    public record PackageEntry(String path, long size, boolean directory) {}
 }
