@@ -8,6 +8,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -23,11 +24,13 @@ import java.util.zip.ZipFile;
 final class SkillArchive {
     static final int MAX_UPLOAD = 1024 * 1024;
     private static final int MAX_EXPANDED = 8 * 1024 * 1024;
+    private static final int MAX_FILE_PREVIEW = 128 * 1024;
+    private static final int MAX_PACKAGE_PREVIEW = 512 * 1024;
     private static final int MAX_ENTRIES = 512;
     private static final Pattern NAME = Pattern.compile("[a-z0-9]+(?:-[a-z0-9]+)*");
     private static final Pattern FRONTMATTER = Pattern.compile("\\A---[ \\t]*\\n(.*?)\\n---[ \\t]*(?:\\n|\\z)(.*)\\z", Pattern.DOTALL);
 
-    record Entry(String path, long size, boolean directory) {}
+    record Entry(String path, long size, boolean directory, String text, String previewStatus) {}
     record Contents(String name, String description, Map<String, Object> metadata,
                     String skillMarkdown, String instructions, List<Entry> files) {}
 
@@ -40,6 +43,7 @@ final class SkillArchive {
         String root = null;
         String markdown = null;
         int expanded = 0;
+        int previewBytes = 0;
         try {
             Path archive = Files.createTempFile("iac-skill-", ".zip");
             try {
@@ -60,7 +64,9 @@ final class SkillArchive {
                         if (paths.putIfAbsent(path, directory) != null) throw invalid("ZIP 包含重复路径");
                         String relative = slash < 0 ? "" : path.substring(slash + 1);
                         boolean skillFile = !directory && relative.equals("SKILL.md");
-                        var content = skillFile ? new ByteArrayOutputStream() : null;
+                        boolean capture = skillFile || (!directory && entry.getSize() <= MAX_FILE_PREVIEW
+                                && entry.getSize() <= MAX_PACKAGE_PREVIEW - previewBytes);
+                        var content = capture ? new ByteArrayOutputStream() : null;
                         int size = 0;
                         var crc = new CRC32();
                         try (var stream = file.getInputStream(entry)) {
@@ -72,14 +78,25 @@ final class SkillArchive {
                                     throw invalid("ZIP 解压后的内容超出大小限制");
                                 }
                                 crc.update(buffer, 0, count);
-                                if (content != null) content.write(buffer, 0, count);
+                                if (content != null && size <= MAX_FILE_PREVIEW) content.write(buffer, 0, count);
                             }
                         }
                         if (size != entry.getSize() || crc.getValue() != entry.getCrc()) throw invalid("ZIP 条目内容损坏");
                         if (directory && size != 0) throw invalid("ZIP 目录条目包含文件内容");
-                        if (content != null) markdown = StandardCharsets.UTF_8.newDecoder()
-                                .decode(ByteBuffer.wrap(content.toByteArray())).toString();
-                        if (slash >= 0) entries.add(new Entry(relative, size, directory));
+                        String text = null;
+                        String status = null;
+                        if (skillFile) {
+                            markdown = decode(content.toByteArray());
+                        } else if (!directory) {
+                            if (content == null) {
+                                status = size > MAX_FILE_PREVIEW ? "TOO_LARGE" : "PACKAGE_LIMIT";
+                            } else {
+                                text = previewText(content.toByteArray());
+                                if (text == null) status = "BINARY";
+                                else previewBytes += size;
+                            }
+                        }
+                        if (slash >= 0) entries.add(new Entry(relative, size, directory, text, status));
                     }
                 }
             } finally {
@@ -95,6 +112,20 @@ final class SkillArchive {
         }
         if (markdown == null) throw invalid("Skill 根目录缺少 SKILL.md");
         return parse(root, markdown, entries);
+    }
+
+    private static String decode(byte[] bytes) throws CharacterCodingException {
+        return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+    }
+
+    private static String previewText(byte[] bytes) {
+        try {
+            String text = decode(bytes);
+            return text.codePoints().anyMatch(c -> Character.isISOControl(c)
+                    && c != '\t' && c != '\r' && c != '\n' && c != '\f') ? null : text;
+        } catch (CharacterCodingException exception) {
+            return null;
+        }
     }
 
     private static void validatePath(String path) {

@@ -270,7 +270,11 @@ public class IacPlatformApplicationTest {
         }
 
         byte[] initial = skillZip("Original instructions", "references/guide.md");
-        assertThat(skills.preview(initial).versionNo()).isEqualTo(1);
+        var preview = skills.preview(initial);
+        assertThat(preview.versionNo()).isEqualTo(1);
+        assertThat(preview.files().get(1).text()).isEqualTo("Guide for Original instructions");
+        assertThat(preview.files().get(2).previewStatus()).isEqualTo("BINARY");
+        assertThat(preview.files().get(3).previewStatus()).isEqualTo("TOO_LARGE");
         assertThat(skills.list()).isEmpty();
         assertThat(skills.importPackage(initial).versionNo()).isEqualTo(1);
         var id = skills.list().getFirst().getId();
@@ -290,7 +294,9 @@ public class IacPlatformApplicationTest {
         assertThat(skills.list()).hasSize(1);
         assertThat(skills.versionDetail(id, 1).skillMarkdown()).contains("Original instructions");
         assertThat(skills.versionDetail(id, 1).files()).extracting(IacSkillService.PackageEntry::path)
-                .containsExactly("SKILL.md", "references/guide.md");
+                .containsExactly("SKILL.md", "references/guide.md", "assets/data.bin", "references/large.txt");
+        assertThat(skills.versionDetail(id, 1).files()).isEqualTo(preview.files());
+        assertThat(skills.versionDetail(id, 2).files().get(1).text()).isEqualTo("Guide for Updated instructions");
         skills.setEnabled(id, false);
         assertThat(skills.rollback(id, 1).getStatus()).isEqualTo("DISABLED");
         assertThat(skills.list().getFirst().getInstructions()).isEqualTo("Original instructions");
@@ -309,7 +315,13 @@ public class IacPlatformApplicationTest {
                     .getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
             zip.putNextEntry(new java.util.zip.ZipEntry("example-skill/" + extraPath));
+            zip.write(("Guide for " + instructions).getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new java.util.zip.ZipEntry("example-skill/assets/data.bin"));
             zip.write(new byte[]{1});
+            zip.closeEntry();
+            zip.putNextEntry(new java.util.zip.ZipEntry("example-skill/references/large.txt"));
+            zip.write("a".repeat(128 * 1024 + 1).getBytes(StandardCharsets.UTF_8));
             zip.closeEntry();
         }
         return bytes.toByteArray();

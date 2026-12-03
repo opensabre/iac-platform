@@ -57,3 +57,11 @@ sum by (route) (rate(iac_model_attempt_seconds_sum[5m]))
 - Prometheus 范围统计基于抓取样本，数据最早在首次抓取后可见；窗口边界的次数与用量为估算。每实例分别跟踪最多 100 个模型 ID 和 100 个智能体版本组合，超出的资产合并到「未归属」。
 
 部署 IAC 时将 `PROMETHEUS_URL` 指向已有的内网查询地址，并确认采集目标标签 `application=iac-platform`。验证 Prometheus Targets 为 UP，生成有用量和主备切换的样本，再核对管理页。浏览器只通过 IAC 查询。
+
+### Skill 包文件预览
+
+`GET /api/iac/agent-assets/skills/{id}/versions/{versionNo}` 返回指定历史版本的文件目录。
+`POST /api/iac/agent-assets/skills?preview=true` 返回待导入包的同一预览结构。
+`skillMarkdown` 提供根目录 `SKILL.md` 正文。其他文件在 `files[].text` 中返回原始 UTF-8 文本，
+单文件限 128 KiB，整包额外文本限 512 KiB。无法提供正文时，`files[].previewStatus` 为
+`BINARY`（二进制或非 UTF-8）、`TOO_LARGE`（单文件超限）或 `PACKAGE_LIMIT`（整包预览额度不足）。

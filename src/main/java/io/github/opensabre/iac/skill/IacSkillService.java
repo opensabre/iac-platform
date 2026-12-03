@@ -134,7 +134,7 @@ public class IacSkillService {
 
     private static PackageDetail detail(SkillArchive.Contents contents, int versionNo) {
         var files = contents.files().stream()
-                .map(entry -> new PackageEntry(entry.path(), entry.size(), entry.directory())).toList();
+                .map(entry -> new PackageEntry(entry.path(), entry.size(), entry.directory(), entry.text(), entry.previewStatus())).toList();
         return new PackageDetail(contents.name(), contents.description(), contents.metadata(),
                 contents.skillMarkdown(), files, versionNo);
     }
@@ -142,5 +142,5 @@ public class IacSkillService {
     public record PackageDetail(String name, String description, Map<String, Object> metadata,
                                 String skillMarkdown, List<PackageEntry> files, int versionNo) {}
 
-    public record PackageEntry(String path, long size, boolean directory) {}
+    public record PackageEntry(String path, long size, boolean directory, String text, String previewStatus) {}
 }
