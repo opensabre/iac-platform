@@ -45,6 +45,12 @@
       "handler": "disable"
     },
     {
+      "code": "iac:model:delete",
+      "sourceRoleResource": "iqc:model:manage",
+      "controller": "IacModelProfileController",
+      "handler": "delete"
+    },
+    {
       "code": "iac:model:test",
       "sourceRoleResource": "iqc:model:test",
       "controller": "IacModelProfileController",
