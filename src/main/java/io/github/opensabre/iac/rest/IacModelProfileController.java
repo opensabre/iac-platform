@@ -28,6 +28,8 @@ public class IacModelProfileController {
     public ModelView enable(@PathVariable String id) { return ModelView.from(service.setEnabled(id, true)); }
     @PostMapping("/{id}/disable") @ResourcePermission(code="iac:model:disable", name="管理模型配置", type="iac", description="停用 Agent 模型配置") @Audit(operationType=OperationType.UPDATE, description="停用 IAC 模型配置", module="IAC_MODEL")
     public ModelView disable(@PathVariable String id) { return ModelView.from(service.setEnabled(id, false)); }
+    @DeleteMapping("/{id}") @ResourcePermission(code="iac:model:delete", name="管理模型配置", type="iac", description="删除未被引用的 Agent 模型配置") @Audit(operationType=OperationType.DELETE, description="删除 IAC 模型配置", module="IAC_MODEL")
+    public void delete(@PathVariable String id) { service.delete(id); }
     @PostMapping("/{id}/test") @ResourcePermission(code="iac:model:test", name="测试模型连接", type="iac", description="测试 Agent 模型配置连通性")
     public ConnectionTestResult test(@PathVariable String id) { return connectionTestService.test(id); }
 

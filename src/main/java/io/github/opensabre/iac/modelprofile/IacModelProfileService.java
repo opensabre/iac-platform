@@ -1,6 +1,12 @@
 package io.github.opensabre.iac.modelprofile;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import io.github.opensabre.iac.agent.dao.AgentMapper;
+import io.github.opensabre.iac.agent.dao.AgentVersionMapper;
+import io.github.opensabre.iac.agent.model.Agent;
+import io.github.opensabre.iac.agent.model.AgentVersion;
 import io.github.opensabre.iac.governance.IacException;
 import io.github.opensabre.iac.governance.IacModelProvider;
 import io.github.opensabre.iac.modelprofile.dao.IacModelProfileMapper;
@@ -18,7 +24,14 @@ import java.util.List;
 public class IacModelProfileService {
     private final IacModelProfileMapper mapper;
     private final StringEncryptor encryptor;
-    public IacModelProfileService(IacModelProfileMapper mapper, StringEncryptor encryptor) { this.mapper = mapper; this.encryptor = encryptor; }
+    private final AgentMapper agentMapper;
+    private final AgentVersionMapper agentVersionMapper;
+    private final ObjectMapper objectMapper;
+    public IacModelProfileService(IacModelProfileMapper mapper, StringEncryptor encryptor,
+                                  AgentMapper agentMapper, AgentVersionMapper agentVersionMapper, ObjectMapper objectMapper) {
+        this.mapper = mapper; this.encryptor = encryptor;
+        this.agentMapper = agentMapper; this.agentVersionMapper = agentVersionMapper; this.objectMapper = objectMapper;
+    }
     public List<IacModelProfile> list() { return mapper.selectList(Wrappers.<IacModelProfile>lambdaQuery().orderByAsc(IacModelProfile::getStatus).orderByDesc(IacModelProfile::getCreatedTime)); }
 
     /** Creates an enabled model profile after provider and connection validation. */
@@ -38,6 +51,40 @@ public class IacModelProfileService {
     }
     @Transactional
     public IacModelProfile setEnabled(String id, boolean enabled) { IacModelProfile profile = require(id); profile.setStatus(enabled ? "ENABLED" : "DISABLED"); mapper.updateById(profile); return profile; }
+
+    /** Deletes a model profile only when no saved Agent version references it. */
+    @Transactional
+    public void delete(String id) {
+        require(id);
+        for (Agent agent : agentMapper.selectList(null)) {
+            if (referencesModel(agent.getConfigJson(), id)) {
+                throw IacException.invalidState("该模型配置仍被 Agent 引用，不能删除");
+            }
+        }
+        for (AgentVersion version : agentVersionMapper.selectList(null)) {
+            if (referencesModel(version.getConfigJson(), id)) {
+                throw IacException.invalidState("该模型配置仍被 Agent 版本引用，不能删除");
+            }
+        }
+        mapper.deleteById(id);
+    }
+
+    private boolean referencesModel(String configJson, String modelId) {
+        if (blank(configJson)) return false;
+        try {
+            JsonNode config = objectMapper.readTree(configJson);
+            if (modelId.equals(config.path("primaryModelProfileId").asText())) return true;
+            JsonNode fallbacks = config.path("fallbackModelProfileIds");
+            if (fallbacks.isArray()) for (JsonNode fallback : fallbacks) if (modelId.equals(fallback.asText())) return true;
+            JsonNode snapshots = config.path("assetSnapshots");
+            if (modelId.equals(snapshots.path("primaryModel").path("id").asText())) return true;
+            JsonNode fallbackSnapshots = snapshots.path("fallbackModels");
+            if (fallbackSnapshots.isArray()) for (JsonNode snapshot : fallbackSnapshots) if (modelId.equals(snapshot.path("id").asText())) return true;
+            return false;
+        } catch (Exception exception) {
+            throw IacException.invalidState("无法校验 Agent 版本中的模型引用，暂不能删除");
+        }
+    }
 
     private void validate(ModelCommand value) {
         if (blank(value.name()) || blank(value.code()) || blank(value.provider()) || blank(value.modelName())) throw IacException.invalidArgument("模型配置名称、编码、供应商和模型名称不能为空");

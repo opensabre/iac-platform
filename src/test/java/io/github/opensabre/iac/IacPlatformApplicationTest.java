@@ -131,6 +131,7 @@ public class IacPlatformApplicationTest {
                 HttpResponse.BodyHandlers.ofString());
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).contains("/api/iac/agent-assets/models/monitoring",
+                "/api/iac/agent-assets/models/{id}",
                 "/internal/iac/agents/{id}/versions/{versionNo}", "/internal/iac/model/invoke");
     }
 
