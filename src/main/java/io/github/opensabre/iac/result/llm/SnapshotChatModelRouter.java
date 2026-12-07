@@ -1,4 +1,3 @@
-/Users/zhoutaoo/.rvm/scripts/rvm:20: operation not permitted: ps
 package io.github.opensabre.iac.result.llm;
 
 import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
