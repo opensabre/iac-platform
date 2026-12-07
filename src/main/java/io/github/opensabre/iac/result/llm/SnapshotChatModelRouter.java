@@ -18,6 +18,8 @@ import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
 import org.springframework.ai.tool.ToolCallback;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -26,6 +28,7 @@ import java.util.List;
 /** Routes capability calls through the frozen primary and ordered fallback models. */
 @Component
 public class SnapshotChatModelRouter {
+    private static final Logger log = LoggerFactory.getLogger(SnapshotChatModelRouter.class);
     public static final String ATTEMPT_METRIC = "iac.model.attempt";
 
     private final ObjectMapper objectMapper;
@@ -94,9 +97,18 @@ public class SnapshotChatModelRouter {
                         : execution.step("MODEL", candidate.path("modelName").asText(),
                                 () -> create(taskModel(candidate, agentSnapshot)).call(executablePrompt));
                 outcome = response != null && response.getResult() != null ? "success" : "empty";
+                log.info("IAC model attempt modelId={} provider={} model={} source={} route={} outcome={} elapsedMs={}",
+                    candidate.path("id").asText("unknown"), candidate.path("provider").asText("unknown"),
+                    candidate.path("modelName").asText("unknown"), source.name().toLowerCase(java.util.Locale.ROOT), route,
+                    outcome, elapsedMillis(started));
                 return response;
             } catch (RuntimeException exception) {
                 last = exception;
+                log.warn("IAC model attempt failed modelId={} provider={} model={} source={} route={} elapsedMs={} failureCode={} errorType={} status={}",
+                    candidate.path("id").asText("unknown"), candidate.path("provider").asText("unknown"),
+                    candidate.path("modelName").asText("unknown"), source.name().toLowerCase(java.util.Locale.ROOT), route,
+                    elapsedMillis(started), ModelFailure.from(exception).name(), exception.getClass().getSimpleName(),
+                    httpStatus(exception));
             } finally {
                 sample.stop(meters.timer(ATTEMPT_METRIC, "route", route, "outcome", outcome));
                 runtimeMetrics.modelAttempt(candidate.path("id").asText(null), source, route, outcome, started, response, run);
@@ -151,4 +163,17 @@ public class SnapshotChatModelRouter {
         return OpenAiChatModel.builder().options(options).build();
     }
     private JsonNode config(JsonNode snapshot){if(snapshot==null)return objectMapper.nullNode();JsonNode config=snapshot.path("configJson");if(config.isTextual())try{return objectMapper.readTree(config.asText());}catch(Exception ignored){return objectMapper.nullNode();}return config;}
+
+    private static long elapsedMillis(long started) {
+        return (System.nanoTime() - started) / 1_000_000;
+    }
+
+    private static String httpStatus(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof com.openai.errors.OpenAIServiceException response) {
+                return Integer.toString(response.statusCode());
+            }
+        }
+        return "none";
+    }
 }
