@@ -62,6 +62,14 @@ sum by (route) (rate(iac_model_attempt_seconds_sum[5m]))
 
 部署 IAC 时将 `PROMETHEUS_URL` 指向已有的内网查询地址，并确认采集目标标签 `application=iac-platform`。验证 Prometheus Targets 为 UP，生成有用量和主备切换的样本，再核对管理页。浏览器只通过 IAC 查询。
 
+### 智能体监控面板
+
+从「智能体管理 → 智能体监控」查看调用次数、异常数、Token 用量、平均和 P95 响应时间。趋势图、汇总和排行使用同一组时间范围、来源、智能体及版本筛选。调用按最终执行结果统计，单次执行内的模型重试和主备尝试独立计数。采集目标缺失或离线时，面板会提示数据可能不完整。
+
+历史监控接口使用 `view=runtime&kind=agent`，支持可选的 `agentId` 和 `version`，指定版本时必须提供智能体 ID。响应的 `totals` 是跨实例、跨资产的整窗汇总，`trends` 是各指标的时间分桶。P95 由合并直方图计算。
+
+有执行明细权限的用户可通过异常数查看失败记录。列表复用 `GET /api/iac/config/agent-sessions/executions`，使用 `failureWindow` 及可选的来源、智能体和版本筛选，仍按调用归属和组织范围授权。记录按开始时间和保留期过滤，统计则按完成时采集，两者在窗口边界可能不同。
+
 ### Skill 包文件预览
 
 `GET /api/iac/agent-assets/skills/{id}/versions/{versionNo}` 返回指定历史版本的文件目录。

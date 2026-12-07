@@ -29,10 +29,14 @@ public class IacModelMonitoringController {
                          @RequestParam(defaultValue = "model") String kind,
                          @RequestParam(defaultValue = "24h") String window,
                          @RequestParam(defaultValue = "business") String source,
-                         @RequestParam(defaultValue = "count") String trend) {
+                         @RequestParam(defaultValue = "count") String trend,
+                         @RequestParam(required = false) String agentId,
+                         @RequestParam(required = false) Integer version) {
         return switch (view) {
             case "instance" -> summary();
-            case "runtime" -> monitoring.report(kind, window, source, trend);
+            case "runtime" -> agentId == null && version == null
+                    ? monitoring.report(kind, window, source, trend)
+                    : monitoring.report(kind, window, source, trend, agentId, version);
             default -> throw IacException.invalidArgument("无效的运行监控视图");
         };
     }
