@@ -1,5 +1,6 @@
 package io.github.opensabre.iac.invocation;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -75,15 +76,50 @@ public class InvocationHistory {
                 .eq(byRequest, AgentInvocation::getRequestId, requestId)
                 .eq(byBusiness, AgentInvocation::getBusinessReference, businessReference)
                 .orderByDesc(AgentInvocation::getStartedTime).orderByDesc(AgentInvocation::getRequestId);
+        restrictScope(query);
+        var page = mapper.selectPage(new Page<>(Math.max(1, current), Math.min(100, Math.max(1, size))), query);
+        return new IacPage<>(page.getRecords().stream().map(this::detail).toList(),
+                page.getCurrent(), page.getSize(), page.getTotal());
+    }
+
+    public IacPage<Failure> failures(LocalDateTime since, String source, String agentId, Integer version,
+            long current, long size) {
+        var query = Wrappers.<AgentInvocation>lambdaQuery()
+                .select(AgentInvocation::getRequestId, AgentInvocation::getAgentId, AgentInvocation::getVersionNo,
+                        AgentInvocation::getSource, AgentInvocation::getErrorCode,
+                        AgentInvocation::getDurationMs, AgentInvocation::getStartedTime)
+                .eq(AgentInvocation::getStatus, "FAILED")
+                .ge(AgentInvocation::getStartedTime, since)
+                .eq(agentId != null, AgentInvocation::getAgentId, agentId)
+                .eq(version != null, AgentInvocation::getVersionNo, version)
+                .and(q -> q.in(AgentInvocation::getSource, "API", "TEST")
+                        .or(internal -> internal.eq(AgentInvocation::getSource, "INTERNAL")
+                                .isNotNull(AgentInvocation::getAgentId)))
+                .orderByDesc(AgentInvocation::getStartedTime).orderByDesc(AgentInvocation::getRequestId);
+        switch (source) {
+            case "business" -> query.in(AgentInvocation::getSource, "API", "INTERNAL");
+            case "debug" -> query.eq(AgentInvocation::getSource, "TEST");
+            case "all" -> { }
+            default -> throw IacException.invalidArgument("无效的调用来源");
+        }
+        restrictScope(query);
+        var page = mapper.selectPage(new Page<>(Math.max(1, current), Math.min(50, Math.max(1, size))), query);
+        var rows = page.getRecords().stream().map(row -> new Failure(row.getRequestId(), row.getAgentId(),
+                row.getVersionNo(), row.getSource(), row.getErrorCode(), row.getDurationMs(), row.getStartedTime()))
+                .toList();
+        return new IacPage<>(rows, page.getCurrent(), page.getSize(), page.getTotal());
+    }
+
+    private void restrictScope(LambdaQueryWrapper<AgentInvocation> query) {
         if (!scope.canViewAll()) {
             String group = scope.groupId();
             query.and(q -> q.eq(AgentInvocation::getOwner, scope.owner())
                     .or(group != null, nested -> nested.eq(AgentInvocation::getOwnerGroupId, group)));
         }
-        var page = mapper.selectPage(new Page<>(Math.max(1, current), Math.min(100, Math.max(1, size))), query);
-        return new IacPage<>(page.getRecords().stream().map(this::detail).toList(),
-                page.getCurrent(), page.getSize(), page.getTotal());
     }
+
+    public record Failure(String requestId, String agentId, Integer versionNo, String source, String errorCode,
+                          Long durationMs, LocalDateTime startedTime) { }
 
     private Detail detail(AgentInvocation row) {
         List<Step> steps;

@@ -29,7 +29,10 @@ public class IacPrometheusMonitoring {
     private static final Map<String, Duration> WINDOWS = Map.of(
             "1h", Duration.ofHours(1), "24h", Duration.ofDays(1), "7d", Duration.ofDays(7));
     private static final Set<String> SOURCES = Set.of("all", "business", "debug", "connection");
-    private static final Set<String> TRENDS = Set.of("count", "tokens", "p95Millis");
+    private static final Set<String> TRENDS = Set.of("count", "errors", "tokens", "inputTokens", "outputTokens", "meanMillis", "p95Millis");
+
+    private static final List<String> AGENT_TRENDS =
+            List.of("count", "errors", "inputTokens", "outputTokens", "meanMillis", "p95Millis");
 
     private final ObjectMapper json;
     private final String url;
@@ -48,50 +51,89 @@ public class IacPrometheusMonitoring {
     }
 
     public Report report(String kind, String window, String source, String trend) {
+        return report(kind, window, source, trend, null, null);
+    }
+
+    public Report report(String kind, String window, String source, String trend, String agentId, Integer version) {
         Duration span = WINDOWS.get(window);
         if (!Set.of("model", "agent").contains(kind) || span == null
                 || !SOURCES.contains(source) || !TRENDS.contains(trend)) {
             throw IacException.invalidArgument("无效的运行监控筛选条件");
         }
+        if ((agentId != null && (!"agent".equals(kind) || !agentId.matches("[A-Za-z0-9_-]{1,128}")))
+                || (version != null && (agentId == null || version < 1))) {
+            throw IacException.invalidArgument("无效的智能体或版本");
+        }
         String labels = "application=\"iac-platform\",kind=\"" + kind + "\"";
         if (!"all".equals(source)) labels += ",source=\"" + source + "\"";
+
+        if (agentId != null) labels += ",asset=\"" + agentId + "\"";
+        if (version != null) labels += ",version=\"" + version + "\"";
 
         long step = span.toSeconds() / 24;
         long end = Instant.now().getEpochSecond();
         var summary = expressions(kind, labels, span.toSeconds() + "s", true);
-        String combined = summary.entrySet().stream()
-                .map(entry -> "label_replace((" + entry.getValue() + "),\"stat\",\""
-                        + entry.getKey() + "\",\"asset\",\".*\")")
-                .reduce((left, right) -> left + " or " + right).orElseThrow();
+        var totals = new LinkedHashMap<String, Double>();
+        if ("agent".equals(kind)) {
+            expressions(kind, labels, span.toSeconds() + "s", false)
+                    .forEach((key, expression) -> summary.put("total_" + key, expression));
+            summary.put("total_targets", "count(up{application=\"iac-platform\"})");
+            summary.put("total_targetsUp", "sum(up{application=\"iac-platform\"})");
+        }
+        String combined = labelStats(summary);
         var rows = new LinkedHashMap<List<String>, Map<String, Double>>();
         for (JsonNode item : query("/api/v1/query", combined, "&time=" + end, "vector")) {
             var metric = item.path("metric");
             Double value = number(item.path("value").path(1));
             if (value != null) {
-                var key = List.of(metric.path("asset").asText(), metric.path("version").asText());
-                rows.computeIfAbsent(key, ignored -> new LinkedHashMap<>()).put(metric.path("stat").asText(), value);
+                String stat = metric.path("stat").asText();
+                if (stat.startsWith("total_")) {
+                    totals.put(stat.substring("total_".length()), value);
+                } else {
+                    var key = List.of(metric.path("asset").asText(), metric.path("version").asText());
+                    rows.computeIfAbsent(key, ignored -> new LinkedHashMap<>()).put(stat, value);
+                }
             }
         }
 
         String bucket = step + "s";
         var trendExpressions = expressions(kind, labels, bucket, false);
-        String trendQuery = "tokens".equals(trend)
-                ? aggregate("tokens_total", labels, bucket, "")
-                : trendExpressions.get(trend);
+        trendExpressions.put("tokens", aggregate("tokens_total", labels, bucket, ""));
+        boolean agentReport = "agent".equals(kind);
+        var selectedTrends = new LinkedHashMap<String, String>();
+        if (agentReport) {
+            AGENT_TRENDS.forEach(key -> selectedTrends.put(key, trendExpressions.get(key)));
+        }
+        selectedTrends.put(trend, trendExpressions.get(trend));
+        String trendQuery = agentReport ? labelStats(selectedTrends) : selectedTrends.get(trend);
         String range = "&start=" + (end - span.toSeconds() + step) + "&end=" + end + "&step=" + step;
-        var samples = new HashMap<Long, Double>();
+        var samples = new HashMap<String, Map<Long, Double>>();
         for (JsonNode series : query("/api/v1/query_range", trendQuery, range, "matrix")) {
+            String key = agentReport ? series.path("metric").path("stat").asText() : trend;
+            var values = samples.computeIfAbsent(key, ignored -> new HashMap<>());
             for (JsonNode pair : series.path("values")) {
-                samples.put(pair.path(0).asLong(), number(pair.path(1)));
+                values.put(pair.path(0).asLong(), number(pair.path(1)));
             }
         }
-        var points = LongStream.rangeClosed(1, 24)
-                .mapToObj(index -> {
-                    long timestamp = end - span.toSeconds() + index * step;
-                    return new Point(timestamp, samples.get(timestamp));
-                }).toList();
+        var trends = new LinkedHashMap<String, List<Point>>();
+        for (String key : selectedTrends.keySet()) {
+            var values = samples.getOrDefault(key, Map.of());
+            trends.put(key, LongStream.rangeClosed(1, 24)
+                    .mapToObj(index -> {
+                        long timestamp = end - span.toSeconds() + index * step;
+                        return new Point(timestamp, values.get(timestamp));
+                    }).toList());
+        }
         return new Report(rows.entrySet().stream()
-                .map(row -> new Row(row.getKey().getFirst(), row.getKey().getLast(), row.getValue())).toList(), points);
+                .map(row -> new Row(row.getKey().getFirst(), row.getKey().getLast(), row.getValue())).toList(),
+                trends.get(trend), totals, agentReport ? trends : Map.of());
+    }
+
+    private static String labelStats(Map<String, String> expressions) {
+        return expressions.entrySet().stream()
+                .map(entry -> "label_replace((" + entry.getValue() + "),\"stat\",\""
+                        + entry.getKey() + "\",\"asset\",\".*\")")
+                .reduce((left, right) -> left + " or " + right).orElseThrow();
     }
 
     private static Map<String, String> expressions(String kind, String labels, String range, boolean byAsset) {
@@ -100,6 +142,8 @@ public class IacPrometheusMonitoring {
         String count = aggregate("duration_seconds_count", labels, range, group);
         stats.put("count", count);
         stats.put("success", aggregate("duration_seconds_count", labels + ",outcome=\"success\"", range, group));
+        String errors = aggregate("duration_seconds_count", labels + ",outcome!=\"success\"", range, group);
+        stats.put("errors", "(" + errors + " or (" + count + ") * 0)");
         stats.put("inputTokens", aggregate("tokens_total", labels + ",direction=\"input\"", range, group));
         stats.put("outputTokens", aggregate("tokens_total", labels + ",direction=\"output\"", range, group));
         stats.put("completeUsage", aggregate("complete_usage_total", labels, range, group));
@@ -160,5 +204,10 @@ public class IacPrometheusMonitoring {
 
     public record Row(String asset, String version, Map<String, Double> stats) { }
     public record Point(long time, Double value) { }
-    public record Report(List<Row> rows, List<Point> points) { }
+    public record Report(List<Row> rows, List<Point> points, Map<String, Double> totals,
+                         Map<String, List<Point>> trends) {
+        public Report(List<Row> rows, List<Point> points) {
+            this(rows, points, Map.of(), Map.of());
+        }
+    }
 }

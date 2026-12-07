@@ -3,6 +3,7 @@ package io.github.opensabre.iac.rest;
 import io.github.opensabre.boot.annotations.ResourcePermission;
 import io.github.opensabre.iac.agent.AgentChatSessionService;
 import io.github.opensabre.iac.invocation.InvocationHistory;
+import io.github.opensabre.iac.governance.IacException;
 import io.github.opensabre.iac.shared.IacPage;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -35,12 +36,26 @@ public class AgentChatSessionQueryController {
                 new AgentChatSessionService.Filters(sessionId, versionNo, source, caller, executionStatus));
     }
     @GetMapping("/executions")
-    @Operation(summary = "按请求 ID 或任务标识查找执行明细")
+    @Operation(summary = "按请求 ID 或任务标识查找执行明细，也可按时间范围查询异常")
     @ResourcePermission(code="iac:agent-session:execution-query", name="查询智能体执行明细", type="iac",
             description="按请求 ID 或任务标识查找无会话的执行明细")
-    public IacPage<InvocationHistory.Detail> executions(@RequestParam(required=false) String requestId,
-            @RequestParam(required=false) String businessReference,
-            @RequestParam(defaultValue="1") long current, @RequestParam(defaultValue="10") long size) {
-        return invocations.lookup(requestId, businessReference, current, size);
+    public IacPage<?> executions(@RequestParam(required=false) String requestId,
+            @RequestParam(required=false) String businessReference, @RequestParam(required=false) String failureWindow,
+            @RequestParam(defaultValue="business") String source, @RequestParam(required=false) String agentId,
+            @RequestParam(required=false) Integer version, @RequestParam(defaultValue="1") long current,
+            @RequestParam(defaultValue="10") long size) {
+        if (failureWindow == null) return invocations.lookup(requestId, businessReference, current, size);
+        if (requestId != null || businessReference != null) throw IacException.invalidArgument("请选择一种执行查询方式");
+        int hours = switch (failureWindow) {
+            case "1h" -> 1;
+            case "24h" -> 24;
+            case "7d" -> 168;
+            default -> throw IacException.invalidArgument("无效的时间范围");
+        };
+        if ((agentId != null && !agentId.matches("[A-Za-z0-9_-]{1,128}"))
+                || (version != null && (agentId == null || version < 1))) {
+            throw IacException.invalidArgument("无效的智能体或版本");
+        }
+        return invocations.failures(LocalDateTime.now().minusHours(hours), source, agentId, version, current, size);
     }
 }
