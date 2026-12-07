@@ -1,4 +1,3 @@
-/Users/zhoutaoo/.rvm/scripts/rvm:20: operation not permitted: ps
 package io.github.opensabre.iac.modelprofile;
 
 import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
