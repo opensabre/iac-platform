@@ -42,6 +42,11 @@ public class AgentController {
     @Audit(operationType = OperationType.UPDATE, description = "停用 IAC Agent", module = "IAC_AGENT")
     public Agent disableAgent(@PathVariable String id) { return agentService.disable(id); }
 
+    @DeleteMapping("/agents/{id}")
+    @ResourcePermission(code = "iac:agent:delete", name = "删除智能体", type = "iac", description = "删除草稿或已停用的智能体")
+    @Audit(operationType = OperationType.DELETE, description = "删除 IAC Agent", module = "IAC_AGENT")
+    public void deleteAgent(@PathVariable String id) { agentService.delete(id); }
+
     @GetMapping("/agents/{id}/versions")
     @ResourcePermission(code = "iac:agent:version:list", name = "查看 Agent 版本", type = "iac", description = "查询 Agent 版本")
     public List<AgentVersion> agentVersions(@PathVariable String id) { return agentService.versions(id); }

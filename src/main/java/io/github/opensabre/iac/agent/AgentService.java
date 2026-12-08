@@ -25,7 +25,10 @@ public class AgentService {
     private final ObjectMapper objectMapper;
     private final AgentAssetReferenceValidator assetReferenceValidator;
 
-    public List<Agent> list() { return mapper.selectList(Wrappers.<Agent>lambdaQuery().orderByDesc(Agent::getCreatedTime)); }
+    public List<Agent> list() {
+        return mapper.selectList(Wrappers.<Agent>lambdaQuery()
+                .ne(Agent::getStatus, "DELETED").orderByDesc(Agent::getCreatedTime));
+    }
 
     @Transactional
     public Agent create(String name, String code, String description, String configJson) {
@@ -39,8 +42,7 @@ public class AgentService {
 
     @Transactional
     public Agent submit(String id) {
-        Agent agent = mapper.selectById(id);
-        if (agent == null) throw IacException.notFound("Agent 不存在: " + id);
+        Agent agent = lockEditableAgent(id);
         AgentVersion version = latestVersion(id);
         if (version == null) { version = toVersion(agent, agent.getVersionNo() == null ? 1 : agent.getVersionNo(), "DRAFT"); versionMapper.insert(version); }
         if ("PUBLISHED".equals(version.getStatus())) throw IacException.invalidState("已发布版本不能重复提交审批");
@@ -52,8 +54,7 @@ public class AgentService {
 
     @Transactional
     public Agent publish(String id) {
-        Agent agent = mapper.selectById(id);
-        if (agent == null) throw IacException.notFound("Agent 不存在: " + id);
+        Agent agent = lockEditableAgent(id);
         AgentVersion version = latestVersion(id);
         if (version == null || !"PENDING_APPROVAL".equals(version.getStatus())) throw IacException.invalidState("Agent 必须先提交审批");
         version.setStatus("PUBLISHED"); versionMapper.updateById(version); copyVersion(agent, version); agent.setStatus("PUBLISHED"); mapper.updateById(agent); return agent;
@@ -61,8 +62,7 @@ public class AgentService {
 
     @Transactional
     public Agent reject(String id) {
-        Agent agent = mapper.selectById(id);
-        if (agent == null) throw IacException.notFound("Agent 不存在: " + id);
+        Agent agent = lockEditableAgent(id);
         AgentVersion version = latestVersion(id);
         if (version == null || !"PENDING_APPROVAL".equals(version.getStatus())) throw IacException.invalidState("Agent 当前没有待审批版本");
         version.setStatus("REJECTED"); versionMapper.updateById(version);
@@ -75,7 +75,7 @@ public class AgentService {
      */
     @Transactional
     public Agent disable(String id) {
-        Agent agent = requireAgent(id);
+        Agent agent = lockEditableAgent(id);
         if (!"PUBLISHED".equals(agent.getStatus())) {
             throw IacException.invalidState("只有已发布 Agent 可以停用");
         }
@@ -84,11 +84,35 @@ public class AgentService {
         return agent;
     }
 
+    /** Removes the managed entry while retaining references to historical configurations and runs. */
+    @Transactional
+    public void delete(String id) {
+        Agent agent = lockAgent(id);
+        if ("DELETED".equals(agent.getStatus())) return;
+        if (!"DRAFT".equals(agent.getStatus()) && !"DISABLED".equals(agent.getStatus())) {
+            throw IacException.invalidState("仅可删除草稿或已停用的智能体");
+        }
+        agent.setStatus("DELETED");
+        mapper.updateById(agent);
+    }
+
+    private Agent lockEditableAgent(String id) {
+        Agent agent = lockAgent(id);
+        if ("DELETED".equals(agent.getStatus())) throw IacException.notFound("智能体已删除");
+        return agent;
+    }
+
+    private Agent lockAgent(String id) {
+        Agent agent = mapper.selectOne(Wrappers.<Agent>lambdaQuery().eq(Agent::getId, id).last("FOR UPDATE"));
+        if (agent == null) throw IacException.notFound("Agent 不存在: " + id);
+        return agent;
+    }
+
     public List<AgentVersion> versions(String agentId) { return versionMapper.selectList(Wrappers.<AgentVersion>lambdaQuery().eq(AgentVersion::getAgentId, agentId).orderByDesc(AgentVersion::getVersionNo)); }
 
     @Transactional
     public AgentVersion createVersion(String agentId, String name, String code, String description, String configJson) {
-        Agent agent = requireAgent(agentId);
+        Agent agent = lockEditableAgent(agentId);
         ensureNoOpenVersion(agentId);
         int next = versions(agentId).stream().map(AgentVersion::getVersionNo).filter(java.util.Objects::nonNull).max(Integer::compareTo).orElse(0) + 1;
         AgentVersion version = new AgentVersion(); version.setAgentId(agentId); version.setVersionNo(next); version.setName(normalize(name, agent.getName())); version.setCode(normalize(code, agent.getCode())); version.setDescription(description == null ? agent.getDescription() : description); version.setConfigJson(normalizeConfiguration(configJson == null ? agent.getConfigJson() : configJson)); version.setStatus("DRAFT"); versionMapper.insert(version);
@@ -101,7 +125,7 @@ public class AgentService {
      */
     @Transactional
     public AgentVersion rollback(String agentId, int versionNo) {
-        Agent agent = requireAgent(agentId);
+        Agent agent = lockEditableAgent(agentId);
         ensureNoOpenVersion(agentId);
         AgentVersion source = requireVersion(agentId, versionNo);
         int next = versions(agentId).stream().map(AgentVersion::getVersionNo).filter(java.util.Objects::nonNull).max(Integer::compareTo).orElse(0) + 1;

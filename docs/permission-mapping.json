@@ -93,6 +93,12 @@
       "handler": "disableAgent"
     },
     {
+      "code": "iac:agent:delete",
+      "sourceRoleResource": "iqc:agent:disable",
+      "controller": "AgentController",
+      "handler": "deleteAgent"
+    },
+    {
       "code": "iac:agent:version:list",
       "sourceRoleResource": "iqc:agent:view",
       "controller": "AgentController",

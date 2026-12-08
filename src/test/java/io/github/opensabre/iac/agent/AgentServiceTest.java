@@ -18,6 +18,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -30,7 +31,7 @@ class AgentServiceTest {
     void rollbackRejectsHistoricalRuleConfiguration() {
         Agent agent = agent("agent-1", "PUBLISHED", 3);
         AgentVersion source = version("agent-1", 1, "PUBLISHED", "{\"schemaVersion\":\"2.0\",\"mode\":\"RULE_ONLY\"}");
-        when(agentMapper.selectById("agent-1")).thenReturn(agent);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
         when(versionMapper.selectList(any())).thenReturn(List.of(source));
         when(versionMapper.selectOne(any())).thenReturn(source);
         assertThatThrownBy(() -> service().rollback("agent-1", 1)).hasMessageContaining("纯大模型");
@@ -39,7 +40,7 @@ class AgentServiceTest {
     @Test
     void rollbackRejectsWhenAnotherDraftIsOpen() {
         Agent agent = agent("agent-1", "DRAFT", 2);
-        when(agentMapper.selectById("agent-1")).thenReturn(agent);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
         when(versionMapper.selectList(any())).thenReturn(List.of(version("agent-1", 2, "DRAFT", "{}")));
 
         assertThatThrownBy(() -> service().rollback("agent-1", 1))
@@ -65,7 +66,7 @@ class AgentServiceTest {
     @Test
     void disableOnlyAllowsPublishedAgent() {
         Agent agent = agent("agent-1", "PUBLISHED", 1);
-        when(agentMapper.selectById("agent-1")).thenReturn(agent);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
 
         Agent disabled = service().disable("agent-1");
 
@@ -98,6 +99,33 @@ class AgentServiceTest {
 
         assertThatThrownBy(() -> service().create("Agent", "AGENT", null, config))
                 .isInstanceOf(IacException.class).hasMessageContaining("纯大模型");
+    }
+
+    @Test
+    void deletePreservesVersionsAndCannotBeReversedByAnEdit() {
+        Agent agent = agent("agent-1", "DISABLED", 2);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
+
+        var service = service();
+        service.delete("agent-1");
+        service.delete("agent-1");
+
+        assertThat(agent.getStatus()).isEqualTo("DELETED");
+        verify(agentMapper).updateById(agent);
+        assertThatThrownBy(() -> service.createVersion("agent-1", "Name", null, null, null))
+                .hasMessageContaining("智能体已删除");
+        verifyNoInteractions(versionMapper);
+    }
+
+    @Test
+    void deleteRejectsPublishedAgents() {
+        Agent agent = agent("agent-1", "PUBLISHED", 1);
+        when(agentMapper.selectOne(any())).thenReturn(agent);
+
+        assertThatThrownBy(() -> service().delete("agent-1"))
+                .hasMessageContaining("草稿或已停用");
+        assertThat(agent.getStatus()).isEqualTo("PUBLISHED");
+        verifyNoInteractions(versionMapper);
     }
 
     private AgentService service() {

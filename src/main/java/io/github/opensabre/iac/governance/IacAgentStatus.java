@@ -12,7 +12,8 @@ public enum IacAgentStatus implements DictionaryEnum {
     PENDING_APPROVAL("PENDING_APPROVAL", "待审批", "processing"),
     PUBLISHED("PUBLISHED", "已发布", "success"),
     REJECTED("REJECTED", "已驳回", "error"),
-    DISABLED("DISABLED", "已停用", "default");
+    DISABLED("DISABLED", "已停用", "default"),
+    DELETED("DELETED", "已删除", "default");
 
     private final String value;
     private final String label;
