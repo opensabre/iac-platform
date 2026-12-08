@@ -6,6 +6,9 @@ OAuth 应用使用公开调用 API。凭据申请、版本授权、调用示例�
 
 管理端模型配置通过 `DELETE /api/iac/agent-assets/models/{id}` 删除，要求 `iac:model:delete` 权限；权限映射复用原 IQC `iqc:model:manage` 角色。仅未被任一 Agent 版本引用的模型可以删除，服务端会同时检查当前配置、历史版本和冻结模型快照。存在引用或版本配置无法解析时拒绝删除；可在管理端“关联智能体”查看引用。
 
+管理端通过 `DELETE /api/iac/config/agents/{id}` 删除草稿或已停用的智能体，要求 `iac:agent:delete` 权限。删除后从管理列表移除，历史版本、原编码、会话和调用记录仍保留。已发布的智能体须先停用。
+
+
 IQC 管理端的「智能体管理 → 第三方智能体接入」提供接口清单和调用示例。第三方服务从受信网络访问 IAC 应用端口（默认 8050），使用 OpenSabre 签发的内部令牌。通过 `x-client-token` 请求头传递令牌。令牌受众应为 `iac-platform`。签发方须通过 OpenSabre 内部令牌验证，来源服务还须在 `iac.consumer.allowed-services` 中登记，默认仅有 `iqc-platform`。部署时可通过 `IAC_CONSUMER_ALLOWED_SERVICES` 指定逗号分隔的调用方服务。此接口面向受信服务，模型调用会执行调用方提交的快照。
 
 | 方法 | 路径 | 请求与响应 |
