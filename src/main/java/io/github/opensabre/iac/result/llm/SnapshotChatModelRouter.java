@@ -1,5 +1,6 @@
 package io.github.opensabre.iac.result.llm;
 
+import io.github.opensabre.iac.governance.IacException;
 import io.github.opensabre.iac.monitoring.IacRuntimeMetrics;
 import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.AgentRun;
 import io.github.opensabre.iac.monitoring.IacRuntimeMetrics.Source;
@@ -80,7 +81,7 @@ public class SnapshotChatModelRouter {
         if (!"3.0".equals(config.path("schemaVersion").asText())
                 || !config.path("assetSnapshots").isObject()
                 || !config.path("assetSnapshots").path("primaryModel").isObject())
-            throw new IllegalStateException("Agent 缺少已发布的纯大模型资产快照");
+            throw IacException.invalidState("Agent 缺少已发布的纯大模型资产快照");
         List<JsonNode> candidates=new ArrayList<>(); candidates.add(config.path("assetSnapshots").path("primaryModel"));
         config.path("assetSnapshots").path("fallbackModels").forEach(candidates::add);
         RuntimeException last=null;
@@ -114,7 +115,7 @@ public class SnapshotChatModelRouter {
                 runtimeMetrics.modelAttempt(candidate.path("id").asText(null), source, route, outcome, started, response, run);
             }
         }
-        throw last==null?new IllegalStateException("Agent 没有可用模型快照"):last;
+        throw last==null?IacException.invalidState("Agent 没有可用模型快照"):last;
     }
     private ToolCallback measuredCallback(InvocationHistory.Execution execution, ToolCallback callback) {
         return new ToolCallback() {
@@ -145,7 +146,7 @@ public class SnapshotChatModelRouter {
         JsonNode overrides = snapshot == null ? objectMapper.nullNode() : snapshot.path("taskOverrides");
         var copy = model.deepCopy();
         if (overrides.has("temperature") || overrides.has("timeoutSeconds")) {
-            if (!copy.isObject()) throw new IllegalStateException("任务模型快照无效");
+            if (!copy.isObject()) throw IacException.invalidState("任务模型快照无效");
             var object = (com.fasterxml.jackson.databind.node.ObjectNode) copy;
             if (overrides.has("temperature")) object.set("temperature", overrides.get("temperature"));
             if (overrides.has("timeoutSeconds")) object.set("timeoutSeconds", overrides.get("timeoutSeconds"));
@@ -155,7 +156,7 @@ public class SnapshotChatModelRouter {
 
     public ChatModel create(JsonNode model) {
         String provider=model.path("provider").asText();
-        if(!List.of("SPRING_AI","OPENAI","DASHSCOPE","OLLAMA").contains(provider)) throw new IllegalStateException("当前 Spring AI 运行时不支持模型供应商: "+provider);
+        if(!List.of("SPRING_AI","OPENAI","DASHSCOPE","OLLAMA").contains(provider)) throw IacException.invalidState("当前 Spring AI 运行时不支持模型供应商: "+provider);
         String apiKey="OLLAMA".equals(provider)&&model.path("secretRef").asText("").isBlank()?"ollama":secrets.resolve(model.path("secretRef").asText());
         OpenAiChatOptions options=OpenAiChatOptions.builder().baseUrl(model.path("endpoint").asText()).apiKey(apiKey)
                 .model(model.path("modelName").asText()).temperature(model.path("temperature").asDouble(0.1))
