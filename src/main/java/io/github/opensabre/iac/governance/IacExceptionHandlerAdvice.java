@@ -29,9 +29,4 @@ public class IacExceptionHandlerAdvice {
     public Result<?> accessDenied(SecurityException exception) {
         return Result.fail(IacErrorType.ACCESS_DENIED, exception.getMessage());
     }
-
-    @ExceptionHandler(IllegalStateException.class)
-    public Result<?> invalidState(IllegalStateException exception) {
-        return Result.fail(IacErrorType.INVALID_STATE, exception.getMessage());
-    }
 }
